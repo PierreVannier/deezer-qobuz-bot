@@ -389,7 +389,8 @@ if (process.argv[2]) {
           cleanAuthState();
           console.log("🔌 Session expirée. Redémarrage dans 10s...");
           reconnectTimer = setTimeout(startBot, 10000);
-        } else if (needsPairing) {
+        } else if (needsPairing && !state.creds.registered) {
+          // Pairing not yet completed — clean stale keys and retry
           botStatus = "reconnecting";
           cleanAuthState();
           console.log(
@@ -397,11 +398,12 @@ if (process.argv[2]) {
           );
           reconnectTimer = setTimeout(startBot, 60000);
         } else {
+          // Paired or already authenticated — quick reconnect, keep auth
           botStatus = "reconnecting";
           console.log(
-            `🔄 Déconnecté (code ${statusCode}). Reconnexion dans 5s...`
+            `🔄 Reconnexion dans 3s...`
           );
-          reconnectTimer = setTimeout(startBot, 5000);
+          reconnectTimer = setTimeout(startBot, 3000);
         }
       } else if (connection === "open") {
         botStatus = "connected";
