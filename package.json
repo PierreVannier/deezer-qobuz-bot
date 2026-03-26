@@ -1,14 +1,14 @@
 {
   "name": "deezer-qobuz-bot",
-  "version": "1.0.0",
-  "description": "Bot WhatsApp Deezer ↔ Qobuz",
+  "version": "2.0.0",
+  "description": "Bot WhatsApp Deezer ↔ Qobuz (Baileys, sans Chromium)",
   "main": "deezer-qobuz-bot.js",
   "scripts": {
     "start": "node deezer-qobuz-bot.js",
     "test": "node deezer-qobuz-bot.js"
   },
   "dependencies": {
-    "whatsapp-web.js": "^1.26.0",
-    "qrcode-terminal": "^0.12.0"
+    "@whiskeysockets/baileys": "^6.7.16",
+    "pino": "^9.6.0"
   }
 }

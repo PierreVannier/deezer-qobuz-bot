@@ -1,17 +1,25 @@
-// deezer-qobuz-bot.js — Bot WhatsApp Deezer ↔ Qobuz (fichier unique)
+// deezer-qobuz-bot.js — Bot WhatsApp Deezer ↔ Qobuz (Baileys, sans Chromium)
 //
 // Local :  npm install && node deezer-qobuz-bot.js
-// Docker : docker build -t music-bot . && docker run -it music-bot
 // Test :   node deezer-qobuz-bot.js "https://open.qobuz.com/track/125637689"
 //
-// Aucune clé API requise. L'app_id Qobuz est scrapé depuis le web player.
+// Connexion : le bot affiche un code à 8 chiffres dans les logs.
+// Sur WhatsApp → Appareils connectés → Connecter un appareil → Connecter par numéro de téléphone
+// Taper le code affiché. C'est tout.
+//
+// Variable d'environnement requise : PHONE_NUMBER (format international sans +, ex: 33612345678)
 
-const { Client, LocalAuth } = require("whatsapp-web.js");
-const qrcode = require("qrcode-terminal");
+const {
+  default: makeWASocket,
+  useMultiFileAuthState,
+  DisconnectReason,
+  Browsers,
+} = require("@whiskeysockets/baileys");
+const pino = require("pino");
 const http = require("http");
 
 // ═══════════════════════════════════════════════════════════════
-// PROTECTION CRASH — ne jamais laisser le process mourir
+// PROTECTION CRASH
 // ═══════════════════════════════════════════════════════════════
 
 process.on("unhandledRejection", (reason) => {
@@ -28,6 +36,8 @@ process.on("uncaughtException", (error) => {
 
 const COOLDOWN_MS = 3000;
 const QOBUZ_REFRESH_MS = 24 * 60 * 60 * 1000;
+const PHONE_NUMBER = process.env.PHONE_NUMBER || "";
+const AUTH_DIR = process.env.AUTH_DIR || "./auth_baileys";
 
 const DEEZER_DOMAINS = ["deezer.com", "link.deezer.com", "deezer.page.link"];
 const QOBUZ_DOMAINS = ["qobuz.com", "open.qobuz.com", "play.qobuz.com"];
@@ -372,121 +382,153 @@ if (process.argv[2]) {
     });
 
   // ═════════════════════════════════════════════════════════════
-  // BOT WHATSAPP
+  // BOT WHATSAPP (BAILEYS)
   // ═════════════════════════════════════════════════════════════
 
   const lastResponse = new Map();
+  let pairingCodeRequested = false;
 
-  const puppeteerConfig = {
-    headless: true,
-    args: [
-      "--no-sandbox",
-      "--disable-setuid-sandbox",
-      "--disable-dev-shm-usage",
-      "--disable-gpu",
-      "--single-process",
-    ],
-  };
+  async function startBot() {
+    const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
 
-  if (process.env.PUPPETEER_EXECUTABLE_PATH) {
-    puppeteerConfig.executablePath = process.env.PUPPETEER_EXECUTABLE_PATH;
+    const sock = makeWASocket({
+      auth: state,
+      printQRInTerminal: false,
+      browser: Browsers.windows("Chrome"),
+      logger: pino({ level: "silent" }),
+    });
+
+    // Sauvegarde des credentials à chaque mise à jour
+    sock.ev.on("creds.update", saveCreds);
+
+    // Gestion de la connexion
+    sock.ev.on("connection.update", async (update) => {
+      const { connection, lastDisconnect, qr } = update;
+
+      // Pairing code : demander un code au lieu de scanner un QR
+      if (!pairingCodeRequested && !sock.authState.creds.registered) {
+        if (connection === "connecting" || qr) {
+          if (!PHONE_NUMBER) {
+            console.log("\n❌ Variable PHONE_NUMBER non définie !");
+            console.log(
+              "   Définir : PHONE_NUMBER=33612345678 (format international sans +)\n"
+            );
+            // Fallback QR
+            if (qr) {
+              console.log("📱 QR de secours :");
+              console.log(
+                `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(qr)}`
+              );
+            }
+            return;
+          }
+
+          pairingCodeRequested = true;
+          try {
+            // Petit délai pour que la connexion WS soit stable
+            await new Promise((r) => setTimeout(r, 3000));
+            const code = await sock.requestPairingCode(PHONE_NUMBER);
+            console.log("\n══════════════════════════════════════");
+            console.log(`   📱 CODE DE JUMELAGE : ${code}`);
+            console.log("══════════════════════════════════════");
+            console.log(
+              "\nSur WhatsApp → Appareils connectés → Connecter un appareil"
+            );
+            console.log(
+              '→ Cliquer "Connecter plutôt avec un numéro de téléphone"'
+            );
+            console.log(`→ Taper le code : ${code}\n`);
+          } catch (error) {
+            console.error("❌ Erreur pairing code:", error.message);
+            pairingCodeRequested = false;
+          }
+        }
+      }
+
+      if (connection === "close") {
+        botStatus = "disconnected";
+        const statusCode =
+          lastDisconnect?.error?.output?.statusCode ||
+          lastDisconnect?.error?.output?.payload?.statusCode;
+
+        console.log("🔌 Déconnecté, code:", statusCode);
+
+        // Si logged out → supprimer la session et reconnecter
+        if (statusCode === DisconnectReason.loggedOut) {
+          console.log("🗑️  Session expirée, reconnexion propre...");
+          const fs = require("fs");
+          fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+          pairingCodeRequested = false;
+        }
+
+        // Reconnexion automatique
+        console.log("🔄 Reconnexion dans 5s...");
+        setTimeout(startBot, 5000);
+      } else if (connection === "open") {
+        botStatus = "connected";
+        console.log("✅ Bot connecté !");
+        console.log("🎵 Deezer ↔ Qobuz — en écoute...\n");
+      }
+    });
+
+    // Écoute des messages
+    sock.ev.on("messages.upsert", async ({ messages, type }) => {
+      // Ignorer les notifications et les messages historiques
+      if (type !== "notify") return;
+
+      for (const msg of messages) {
+        try {
+          // Ignorer ses propres messages
+          if (msg.key.fromMe) continue;
+
+          // Extraire le texte du message
+          const text =
+            msg.message?.conversation ||
+            msg.message?.extendedTextMessage?.text ||
+            "";
+
+          if (!text) continue;
+
+          const chatId = msg.key.remoteJid;
+
+          // Commande !musicbot
+          if (text.toLowerCase().trim() === "!musicbot") {
+            await sock.sendMessage(chatId, {
+              text: `🎵 *Deezer ↔ Qobuz*\n\nColle un lien Deezer ou Qobuz, je te donne l'équivalent sur l'autre plateforme.\n\n💜 Deezer → 🎵 Qobuz\n🎵 Qobuz → 💜 Deezer\n\nFonctionne avec les tracks et les albums.`,
+            });
+            continue;
+          }
+
+          // Détecter un lien musical
+          const link = detectLink(text);
+          if (!link) continue;
+
+          // Cooldown
+          const last = lastResponse.get(chatId);
+          if (last && Date.now() - last < COOLDOWN_MS) continue;
+          lastResponse.set(chatId, Date.now());
+
+          console.log(`\n🔄 ${link.source} → ...`);
+          const result = await convert(link.url, link.source);
+          const response = formatMessage(result);
+
+          // Répondre en citation
+          await sock.sendMessage(chatId, { text: response }, { quoted: msg });
+          console.log("✅ Envoyé\n");
+        } catch (error) {
+          console.error("❌ Message handling:", error.message);
+        }
+      }
+    });
   }
-
-  const client = new Client({
-    authStrategy: new LocalAuth({ dataPath: "/app/.wwebjs_auth" }),
-    puppeteer: puppeteerConfig,
-    webVersionCache: {
-      type: "remote",
-      remotePath:
-        "https://raw.githubusercontent.com/nicedayzhu/whatsapp-web-current/main/src/",
-    },
-    qrMaxRetries: 10,
-  });
-
-  client.on("qr", (qr) => {
-    if (!qr || qr === "undefined" || qr.includes("undefined")) {
-      console.log("⚠️  QR invalide reçu, attente du suivant...");
-      return;
-    }
-    qrcode.generate(qr, { small: true });
-    console.log("\n📱 Si le QR ci-dessus est illisible, ouvre ce lien :\n");
-    console.log(
-      `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(qr)}`
-    );
-    console.log(
-      "\nPuis scanne avec WhatsApp → Appareils connectés → Connecter un appareil\n"
-    );
-  });
-
-  client.on("loading_screen", (percent, message) => {
-    console.log(`⏳ Chargement: ${percent}% — ${message}`);
-  });
-
-  client.on("ready", () => {
-    botStatus = "connected";
-    console.log("✅ Bot connecté !");
-    console.log("🎵 Deezer ↔ Qobuz — en écoute...\n");
-  });
-
-  client.on("authenticated", () => {
-    botStatus = "authenticated";
-    console.log("🔐 Session OK");
-  });
-
-  client.on("auth_failure", (msg) => {
-    botStatus = "auth_failed";
-    console.error("❌ Auth failure:", msg);
-    console.log("🔄 Redémarrage dans 10s...");
-    setTimeout(() => {
-      client.destroy().then(() => client.initialize()).catch(console.error);
-    }, 10000);
-  });
-
-  client.on("disconnected", (reason) => {
-    botStatus = "disconnected";
-    console.log("🔌 Déconnecté:", reason);
-    console.log("🔄 Redémarrage dans 10s...");
-    setTimeout(() => {
-      client.initialize().catch(console.error);
-    }, 10000);
-  });
-
-  client.on("message", async (message) => {
-    try {
-      if (message.fromMe) return;
-
-      const link = detectLink(message.body);
-      if (!link) return;
-
-      const chatId = (await message.getChat()).id._serialized;
-      const last = lastResponse.get(chatId);
-      if (last && Date.now() - last < COOLDOWN_MS) return;
-      lastResponse.set(chatId, Date.now());
-
-      console.log(`\n🔄 ${link.source} → ...`);
-      const result = await convert(link.url, link.source);
-      await message.reply(formatMessage(result));
-      console.log("✅ Envoyé\n");
-    } catch (error) {
-      console.error("❌", error.message);
-    }
-  });
-
-  client.on("message", async (message) => {
-    if (message.body.toLowerCase().trim() === "!musicbot") {
-      await message.reply(
-        `🎵 *Deezer ↔ Qobuz*\n\nColle un lien Deezer ou Qobuz, je te donne l'équivalent sur l'autre plateforme.\n\n💜 Deezer → 🎵 Qobuz\n🎵 Qobuz → 💜 Deezer\n\nFonctionne avec les tracks et les albums.`
-      );
-    }
-  });
 
   console.log("🚀 Démarrage...");
   getQobuzAppId().catch(() =>
     console.warn("⚠️  Qobuz app_id: sera tenté au premier lien")
   );
-  client.initialize().catch((error) => {
-    console.error("❌ Erreur d'initialisation:", error.message);
+  startBot().catch((error) => {
+    console.error("❌ Erreur démarrage:", error.message);
     console.log("🔄 Nouvelle tentative dans 15s...");
-    setTimeout(() => client.initialize().catch(console.error), 15000);
+    setTimeout(() => startBot().catch(console.error), 15000);
   });
 }
