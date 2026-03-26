@@ -12,6 +12,7 @@ const {
   useMultiFileAuthState,
   DisconnectReason,
   makeCacheableSignalKeyStore,
+  fetchLatestWaWebVersion,
 } = require("@whiskeysockets/baileys");
 const pino = require("pino");
 const http = require("http");
@@ -38,6 +39,16 @@ const COOLDOWN_MS = 3000;
 const QOBUZ_REFRESH_MS = 24 * 60 * 60 * 1000;
 const AUTH_DIR = path.join(__dirname, "auth_baileys");
 const PHONE_NUMBER = process.env.PHONE_NUMBER || null;
+
+// Restore session from env var (for cloud deployment)
+if (process.env.AUTH_CREDS) {
+  const credsPath = path.join(AUTH_DIR, "creds.json");
+  if (!fs.existsSync(credsPath)) {
+    fs.mkdirSync(AUTH_DIR, { recursive: true });
+    fs.writeFileSync(credsPath, Buffer.from(process.env.AUTH_CREDS, "base64"));
+    console.log("🔑 Session restaurée depuis AUTH_CREDS");
+  }
+}
 
 const DEEZER_DOMAINS = ["deezer.com", "link.deezer.com", "deezer.page.link"];
 const QOBUZ_DOMAINS = ["qobuz.com", "open.qobuz.com", "play.qobuz.com"];
@@ -320,7 +331,7 @@ if (process.argv[2]) {
   // ═════════════════════════════════════════════════════════════
 
   const lastResponse = new Map();
-  const logger = pino({ level: "silent" });
+  const logger = pino({ level: process.env.DEBUG ? "info" : "silent" });
   let reconnectTimer = null;
   let pairingCodeSent = false;
 
@@ -355,7 +366,18 @@ if (process.argv[2]) {
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
     const needsPairing = PHONE_NUMBER && !state.creds.registered;
 
+    // Fetch latest WhatsApp Web version (prevents 405 rejections)
+    let version;
+    try {
+      const info = await fetchLatestWaWebVersion({});
+      version = info.version;
+      console.log(`📡 WA Web version: ${version.join(".")}`);
+    } catch {
+      version = [2, 3000, 1036021366];
+    }
+
     const sock = makeWASocket({
+      version,
       auth: {
         creds: state.creds,
         keys: makeCacheableSignalKeyStore
@@ -365,14 +387,14 @@ if (process.argv[2]) {
       printQRInTerminal: false,
       logger,
       generateHighQualityLinkPreview: false,
-      qrTimeout: 120_000, // keep connection alive 2min (default 20s)
+      qrTimeout: 60_000,
     });
 
     sock.ev.on("creds.update", saveCreds);
 
     sock.ev.on("connection.update", ({ connection, lastDisconnect, qr }) => {
-      if (qr && !PHONE_NUMBER) {
-        console.log(`\n📱 Scannez ce QR :`);
+      if (qr) {
+        console.log(`\n📱 Scannez ce QR avec WhatsApp :`);
         console.log(
           `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(qr)}`
         );
@@ -398,7 +420,7 @@ if (process.argv[2]) {
           reconnectTimer = setTimeout(startBot, 10000);
         } else {
           botStatus = "reconnecting";
-          console.log(`🔄 Reconnexion dans 3s...`);
+          console.log(`🔄 Reconnexion dans 3s... (code=${statusCode})`);
           reconnectTimer = setTimeout(startBot, 3000);
         }
       } else if (connection === "open") {
@@ -417,12 +439,14 @@ if (process.argv[2]) {
 
       for (const msg of messages) {
         try {
-          if (msg.key.fromMe) continue;
           if (!msg.message) continue;
           if (msg.key.remoteJid === "status@broadcast") continue;
 
           const text = getMessageText(msg);
           if (!text) continue;
+
+          // Skip bot's own replies (contain "_(source)_") to avoid loops
+          if (msg.key.fromMe && text.includes("_(source)_")) continue;
 
           const jid = msg.key.remoteJid;
 

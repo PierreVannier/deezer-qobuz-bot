@@ -5,7 +5,7 @@
     "start": "node deezer-qobuz-bot.js"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "^6.7.0",
+    "@whiskeysockets/baileys": "^7.0.0-rc.9",
     "pino": "^9.0.0"
   }
 }
