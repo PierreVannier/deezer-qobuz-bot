@@ -320,6 +320,7 @@ if (process.argv[2]) {
 
   const lastResponse = new Map();
   const logger = pino({ level: "silent" });
+  let reconnectTimer = null;
 
   function getMessageText(msg) {
     return (
@@ -332,7 +333,14 @@ if (process.argv[2]) {
   }
 
   async function startBot() {
+    // Prevent overlapping reconnections
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+    const needsPairing = PHONE_NUMBER && !state.creds.registered;
 
     const sock = makeWASocket({
       auth: {
@@ -346,14 +354,15 @@ if (process.argv[2]) {
     });
 
     // Appairage par code (pour déploiement cloud sans QR)
-    if (PHONE_NUMBER && !state.creds.registered) {
+    if (needsPairing) {
       setTimeout(async () => {
         try {
           const code = await sock.requestPairingCode(PHONE_NUMBER);
           console.log(`\n📱 Code d'appairage : ${code}`);
           console.log(
-            "   WhatsApp → Appareils connectés → Connecter un appareil → Associer par numéro\n"
+            "   WhatsApp → Appareils connectés → Connecter un appareil → Associer par numéro"
           );
+          console.log("   ⏳ Vous avez ~60s pour entrer le code\n");
         } catch (err) {
           console.error("❌ Erreur pairing code:", err.message);
         }
@@ -383,10 +392,13 @@ if (process.argv[2]) {
           );
         } else {
           botStatus = "reconnecting";
+          // During pairing: wait 60s so user has time to enter the code
+          // After authenticated: quick 5s reconnect
+          const delay = needsPairing ? 60000 : 5000;
           console.log(
-            `🔄 Déconnecté (code ${statusCode}). Reconnexion dans 5s...`
+            `🔄 Déconnecté (code ${statusCode}). Reconnexion dans ${delay / 1000}s...`
           );
-          setTimeout(startBot, 5000);
+          reconnectTimer = setTimeout(startBot, delay);
         }
       } else if (connection === "open") {
         botStatus = "connected";
@@ -454,6 +466,6 @@ if (process.argv[2]) {
   startBot().catch((error) => {
     console.error("❌ Init:", error.message);
     console.log("🔄 Nouvelle tentative dans 15s...");
-    setTimeout(() => startBot().catch(console.error), 15000);
+    reconnectTimer = setTimeout(() => startBot().catch(console.error), 15000);
   });
 }
