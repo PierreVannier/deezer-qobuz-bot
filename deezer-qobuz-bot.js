@@ -322,6 +322,9 @@ if (process.argv[2]) {
   const lastResponse = new Map();
   const logger = pino({ level: "silent" });
   let reconnectTimer = null;
+  let savedPairingCode = null;
+  let pairingAttempts = 0;
+  const MAX_PAIRING_ATTEMPTS = 12; // 12 × 5s = 60s window to enter the code
 
   function getMessageText(msg) {
     return (
@@ -333,21 +336,19 @@ if (process.argv[2]) {
     );
   }
 
-  // Clean stale auth state to force fresh pairing keys
   function cleanAuthState() {
     try {
       if (!fs.existsSync(AUTH_DIR)) return;
       for (const file of fs.readdirSync(AUTH_DIR)) {
         fs.unlinkSync(path.join(AUTH_DIR, file));
       }
-      console.log("🗑️  Auth state nettoyé (fresh start)");
+      console.log("🗑️  Auth state nettoyé");
     } catch (err) {
       console.error("⚠️  Erreur nettoyage auth:", err.message);
     }
   }
 
   async function startBot() {
-    // Prevent overlapping reconnections
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
@@ -372,7 +373,7 @@ if (process.argv[2]) {
 
     sock.ev.on("connection.update", ({ connection, lastDisconnect, qr }) => {
       if (qr && !PHONE_NUMBER) {
-        console.log(`\n📱 Scannez ce QR pour connecter WhatsApp :`);
+        console.log(`\n📱 Scannez ce QR :`);
         console.log(
           `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(qr)}`
         );
@@ -387,26 +388,38 @@ if (process.argv[2]) {
         if (statusCode === DisconnectReason.loggedOut) {
           botStatus = "logged_out";
           cleanAuthState();
+          savedPairingCode = null;
+          pairingAttempts = 0;
           console.log("🔌 Session expirée. Redémarrage dans 10s...");
           reconnectTimer = setTimeout(startBot, 10000);
         } else if (needsPairing && !state.creds.registered) {
-          // Pairing not yet completed — clean stale keys and retry
           botStatus = "reconnecting";
-          cleanAuthState();
-          console.log(
-            "🔄 Appairage interrompu. Nouveau code dans 60s..."
-          );
-          reconnectTimer = setTimeout(startBot, 60000);
+          pairingAttempts++;
+
+          if (savedPairingCode && pairingAttempts <= MAX_PAIRING_ATTEMPTS) {
+            // Code was generated — KEEP auth keys, reconnect fast
+            // The socket needs to be alive when user enters the code
+            console.log(
+              `⏳ En attente du code ${savedPairingCode}... (${pairingAttempts}/${MAX_PAIRING_ATTEMPTS})`
+            );
+            reconnectTimer = setTimeout(startBot, 5000);
+          } else {
+            // No code yet, or attempts exhausted — fresh start
+            cleanAuthState();
+            savedPairingCode = null;
+            pairingAttempts = 0;
+            console.log("🔄 Nouveau code dans 30s...");
+            reconnectTimer = setTimeout(startBot, 30000);
+          }
         } else {
-          // Paired or already authenticated — quick reconnect, keep auth
           botStatus = "reconnecting";
-          console.log(
-            `🔄 Reconnexion dans 3s...`
-          );
+          console.log(`🔄 Reconnexion dans 3s...`);
           reconnectTimer = setTimeout(startBot, 3000);
         }
       } else if (connection === "open") {
         botStatus = "connected";
+        savedPairingCode = null;
+        pairingAttempts = 0;
         console.log("✅ Bot connecté !");
         console.log("🎵 Deezer ↔ Qobuz — en écoute...\n");
       } else if (connection === "connecting") {
@@ -429,7 +442,6 @@ if (process.argv[2]) {
 
           const jid = msg.key.remoteJid;
 
-          // Commande !musicbot
           if (text.toLowerCase().trim() === "!musicbot") {
             await sock.sendMessage(
               jid,
@@ -441,7 +453,6 @@ if (process.argv[2]) {
             continue;
           }
 
-          // Détection et conversion de liens
           const link = detectLink(text);
           if (!link) continue;
 
@@ -463,20 +474,25 @@ if (process.argv[2]) {
       }
     });
 
-    // Request pairing code AFTER listeners are set up
-    // waitForSocketOpen() waits for the noise handshake to complete
+    // Request pairing code after listeners are set up
     if (needsPairing) {
       try {
         await sock.waitForSocketOpen();
-        const code = await sock.requestPairingCode(PHONE_NUMBER);
-        console.log(`\n📱 Code d'appairage : ${code}`);
-        console.log(
-          "   WhatsApp → Appareils connectés → Connecter → Associer par numéro"
+        // Reuse saved code so user doesn't need a new one each reconnect
+        const code = await sock.requestPairingCode(
+          PHONE_NUMBER,
+          savedPairingCode || undefined
         );
-        console.log("   ⏳ Entrez le code maintenant !\n");
+        if (!savedPairingCode) {
+          savedPairingCode = code;
+          console.log(`\n📱 Code d'appairage : ${code}`);
+          console.log(
+            "   WhatsApp → Appareils connectés → Connecter → Associer par numéro"
+          );
+          console.log("   ⏳ Vous avez ~60s pour entrer ce code\n");
+        }
       } catch (err) {
-        // Socket closed before opening — disconnect handler will retry in 60s
-        console.error("❌ Erreur pairing code:", err.message);
+        console.error("❌ Erreur pairing:", err.message);
       }
     }
   }
