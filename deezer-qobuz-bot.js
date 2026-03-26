@@ -8,6 +8,7 @@
 
 const { Client, LocalAuth } = require("whatsapp-web.js");
 const qrcode = require("qrcode-terminal");
+const http = require("http");
 
 // ═══════════════════════════════════════════════════════════════
 // CONFIGURATION
@@ -21,6 +22,7 @@ const QOBUZ_DOMAINS = ["qobuz.com", "open.qobuz.com", "play.qobuz.com"];
 
 let qobuzAppId = null;
 let qobuzAppIdTime = 0;
+let botStatus = "starting";
 
 // ═══════════════════════════════════════════════════════════════
 // DÉTECTION DE LIENS
@@ -343,7 +345,22 @@ if (process.argv[2]) {
     .catch(console.error);
 } else {
   // ═════════════════════════════════════════════════════════════
-  // MODE BOT WHATSAPP
+  // HEALTH CHECK HTTP (requis par Koyeb)
+  // ═════════════════════════════════════════════════════════════
+
+  const PORT = process.env.PORT || 8000;
+
+  http
+    .createServer((_, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: botStatus, uptime: process.uptime() }));
+    })
+    .listen(PORT, () => {
+      console.log(`🩺 Health check sur port ${PORT}`);
+    });
+
+  // ═════════════════════════════════════════════════════════════
+  // BOT WHATSAPP
   // ═════════════════════════════════════════════════════════════
 
   const lastResponse = new Map();
@@ -359,7 +376,6 @@ if (process.argv[2]) {
     ],
   };
 
-  // En Docker : utiliser le Chromium système
   if (process.env.PUPPETEER_EXECUTABLE_PATH) {
     puppeteerConfig.executablePath = process.env.PUPPETEER_EXECUTABLE_PATH;
   }
@@ -370,22 +386,36 @@ if (process.argv[2]) {
   });
 
   client.on("qr", (qr) => {
-    // QR en texte dans les logs (backup)
     qrcode.generate(qr, { small: true });
-    // QR en URL cliquable — ouvrir dans un navigateur et scanner
     console.log("\n📱 Si le QR ci-dessus est illisible, ouvre ce lien :\n");
-    console.log(`https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(qr)}`);
-    console.log("\nPuis scanne avec WhatsApp → Appareils connectés → Connecter un appareil\n");
+    console.log(
+      `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(qr)}`
+    );
+    console.log(
+      "\nPuis scanne avec WhatsApp → Appareils connectés → Connecter un appareil\n"
+    );
   });
 
   client.on("ready", () => {
+    botStatus = "connected";
     console.log("✅ Bot connecté !");
     console.log("🎵 Deezer ↔ Qobuz — en écoute...\n");
   });
 
-  client.on("authenticated", () => console.log("🔐 Session OK"));
-  client.on("auth_failure", (msg) => console.error("❌ Auth:", msg));
-  client.on("disconnected", (reason) => console.log("🔌 Déconnecté:", reason));
+  client.on("authenticated", () => {
+    botStatus = "authenticated";
+    console.log("🔐 Session OK");
+  });
+
+  client.on("auth_failure", (msg) => {
+    botStatus = "auth_failed";
+    console.error("❌ Auth:", msg);
+  });
+
+  client.on("disconnected", (reason) => {
+    botStatus = "disconnected";
+    console.log("🔌 Déconnecté:", reason);
+  });
 
   client.on("message", async (message) => {
     try {
