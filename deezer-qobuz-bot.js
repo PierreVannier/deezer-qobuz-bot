@@ -1,22 +1,21 @@
-// deezer-qobuz-bot.js — Bot WhatsApp Deezer ↔ Qobuz (Baileys, sans Chromium)
+// deezer-qobuz-bot.js — Bot WhatsApp Deezer ↔ Qobuz (Baileys)
 //
-// Local :  npm install && node deezer-qobuz-bot.js
-// Test :   node deezer-qobuz-bot.js "https://open.qobuz.com/track/125637689"
+// npm install && node deezer-qobuz-bot.js
+// Test : node deezer-qobuz-bot.js "https://open.qobuz.com/track/125637689"
 //
-// Connexion : le bot affiche un code à 8 chiffres dans les logs.
-// Sur WhatsApp → Appareils connectés → Connecter un appareil → Connecter par numéro de téléphone
-// Taper le code affiché. C'est tout.
-//
-// Variable d'environnement requise : PHONE_NUMBER (format international sans +, ex: 33612345678)
+// Env vars :
+//   PHONE_NUMBER — numéro avec indicatif pays, chiffres uniquement (ex: 33612345678)
+//   PORT         — port health check HTTP (défaut: 8000)
 
 const {
   default: makeWASocket,
   useMultiFileAuthState,
   DisconnectReason,
-  Browsers,
+  makeCacheableSignalKeyStore,
 } = require("@whiskeysockets/baileys");
 const pino = require("pino");
 const http = require("http");
+const path = require("path");
 
 // ═══════════════════════════════════════════════════════════════
 // PROTECTION CRASH
@@ -36,8 +35,8 @@ process.on("uncaughtException", (error) => {
 
 const COOLDOWN_MS = 3000;
 const QOBUZ_REFRESH_MS = 24 * 60 * 60 * 1000;
-const PHONE_NUMBER = process.env.PHONE_NUMBER || "";
-const AUTH_DIR = process.env.AUTH_DIR || "./auth_baileys";
+const AUTH_DIR = path.join(__dirname, "auth_baileys");
+const PHONE_NUMBER = process.env.PHONE_NUMBER || null;
 
 const DEEZER_DOMAINS = ["deezer.com", "link.deezer.com", "deezer.page.link"];
 const QOBUZ_DOMAINS = ["qobuz.com", "open.qobuz.com", "play.qobuz.com"];
@@ -99,10 +98,10 @@ async function resolveUrl(url) {
 }
 
 function extractId(url) {
-  const path = new URL(url).pathname;
-  const track = path.match(/\/(?:browse\/)?track\/(\w+)/);
+  const p = new URL(url).pathname;
+  const track = p.match(/\/(?:browse\/)?track\/(\w+)/);
   if (track) return { type: "track", id: track[1] };
-  const album = path.match(/\/(?:browse\/)?album\/([^/?]+)/);
+  const album = p.match(/\/(?:browse\/)?album\/([^/?]+)/);
   if (album) return { type: "album", id: album[1] };
   return { type: "unknown", id: null };
 }
@@ -147,13 +146,11 @@ async function qobuzGetTrack(trackId) {
     )
   ).json();
   if (data.status === "error") return null;
-
   return {
     title: data.title,
     artist: data.performer?.name,
     album: data.album?.title,
     isrc: data.isrc || null,
-    duration: data.duration,
     bitDepth: data.maximum_bit_depth,
     sampleRate: data.maximum_sampling_rate,
   };
@@ -167,7 +164,6 @@ async function qobuzGetAlbum(albumId) {
     )
   ).json();
   if (data.status === "error") return null;
-
   return {
     title: data.title,
     artist: data.artist?.name,
@@ -186,20 +182,15 @@ async function qobuzSearch(query, type = "track") {
       `https://www.qobuz.com/api.json/0.2/${endpoint}?query=${encodeURIComponent(query)}&limit=5&app_id=${appId}`
     )
   ).json();
-
   const items = type === "album" ? data.albums?.items : data.tracks?.items;
   if (!items?.length) return null;
-
   const item = items[0];
   const hiRes =
     item.maximum_bit_depth > 16
       ? ` _(${item.maximum_bit_depth}bit/${item.maximum_sampling_rate}kHz)_`
       : "";
-
   return {
     url: `https://open.qobuz.com/${type}/${item.id}`,
-    title: item.title,
-    artist: item.performer?.name || item.artist?.name,
     hiRes,
   };
 }
@@ -209,35 +200,19 @@ async function qobuzSearch(query, type = "track") {
 // ═══════════════════════════════════════════════════════════════
 
 async function deezerGetTrack(trackId) {
-  const data = await (
-    await fetch(`https://api.deezer.com/track/${trackId}`)
-  ).json();
+  const data = await (await fetch(`https://api.deezer.com/track/${trackId}`)).json();
   if (data.error) return null;
-  return {
-    title: data.title,
-    artist: data.artist?.name,
-    album: data.album?.title,
-    isrc: data.isrc || null,
-  };
+  return { title: data.title, artist: data.artist?.name, album: data.album?.title, isrc: data.isrc || null };
 }
 
 async function deezerGetAlbum(albumId) {
-  const data = await (
-    await fetch(`https://api.deezer.com/album/${albumId}`)
-  ).json();
+  const data = await (await fetch(`https://api.deezer.com/album/${albumId}`)).json();
   if (data.error) return null;
-  return {
-    title: data.title,
-    artist: data.artist?.name,
-    album: data.title,
-    isrc: null,
-  };
+  return { title: data.title, artist: data.artist?.name, album: data.title, isrc: null };
 }
 
 async function deezerSearchByIsrc(isrc) {
-  const data = await (
-    await fetch(`https://api.deezer.com/2.0/track/isrc:${isrc}`)
-  ).json();
+  const data = await (await fetch(`https://api.deezer.com/2.0/track/isrc:${isrc}`)).json();
   if (data.error) return null;
   return `https://www.deezer.com/track/${data.id}`;
 }
@@ -245,9 +220,7 @@ async function deezerSearchByIsrc(isrc) {
 async function deezerSearch(query, type = "track") {
   const suffix = type === "album" ? "/album" : "";
   const data = await (
-    await fetch(
-      `https://api.deezer.com/search${suffix}?q=${encodeURIComponent(query)}&limit=5`
-    )
+    await fetch(`https://api.deezer.com/search${suffix}?q=${encodeURIComponent(query)}&limit=5`)
   ).json();
   if (!data.data?.length) return null;
   const item = data.data[0];
@@ -272,46 +245,21 @@ async function convert(originalUrl, source) {
   let hiRes = "";
 
   if (source === "deezer") {
-    meta =
-      type === "album" ? await deezerGetAlbum(id) : await deezerGetTrack(id);
+    meta = type === "album" ? await deezerGetAlbum(id) : await deezerGetTrack(id);
     if (!meta) return { error: "Track/album introuvable sur Deezer" };
-
     console.log(`   📋 ${meta.artist} — ${meta.title}`);
-
     const result = await qobuzSearch(`${meta.artist} ${meta.title}`, type);
-    if (result) {
-      targetUrl = result.url;
-      hiRes = result.hiRes || "";
-    }
+    if (result) { targetUrl = result.url; hiRes = result.hiRes || ""; }
   } else {
-    meta =
-      type === "album" ? await qobuzGetAlbum(id) : await qobuzGetTrack(id);
+    meta = type === "album" ? await qobuzGetAlbum(id) : await qobuzGetTrack(id);
     if (!meta) return { error: "Track/album introuvable sur Qobuz" };
-
-    hiRes =
-      meta.bitDepth > 16
-        ? ` _(${meta.bitDepth}bit/${meta.sampleRate}kHz)_`
-        : "";
-
-    console.log(
-      `   📋 ${meta.artist} — ${meta.title} (ISRC: ${meta.isrc || "—"})`
-    );
-
+    hiRes = meta.bitDepth > 16 ? ` _(${meta.bitDepth}bit/${meta.sampleRate}kHz)_` : "";
+    console.log(`   📋 ${meta.artist} — ${meta.title} (ISRC: ${meta.isrc || "—"})`);
     if (meta.isrc) targetUrl = await deezerSearchByIsrc(meta.isrc);
-    if (!targetUrl)
-      targetUrl = await deezerSearch(`${meta.artist} ${meta.title}`, type);
+    if (!targetUrl) targetUrl = await deezerSearch(`${meta.artist} ${meta.title}`, type);
   }
 
-  return {
-    title: meta.title,
-    artist: meta.artist,
-    album: meta.album,
-    source,
-    sourceUrl: url,
-    targetUrl,
-    hiRes,
-    type,
-  };
+  return { title: meta.title, artist: meta.artist, album: meta.album, source, sourceUrl: url, targetUrl, hiRes, type };
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -332,14 +280,10 @@ function formatMessage(result) {
 
   if (source === "deezer") {
     msg += `💜 Deezer _(source)_\n${sourceUrl}\n\n`;
-    msg += targetUrl
-      ? `🎵 Qobuz${hiRes}\n${targetUrl}`
-      : `🎵 Qobuz — ⚠️ non trouvé`;
+    msg += targetUrl ? `🎵 Qobuz${hiRes}\n${targetUrl}` : `🎵 Qobuz — ⚠️ non trouvé`;
   } else {
     msg += `🎵 Qobuz${hiRes} _(source)_\n${sourceUrl}\n\n`;
-    msg += targetUrl
-      ? `💜 Deezer\n${targetUrl}`
-      : `💜 Deezer — ⚠️ non trouvé`;
+    msg += targetUrl ? `💜 Deezer\n${targetUrl}` : `💜 Deezer — ⚠️ non trouvé`;
   }
 
   return msg;
@@ -352,171 +296,152 @@ function formatMessage(result) {
 if (process.argv[2]) {
   const testUrl = process.argv[2];
   const link = detectLink(testUrl);
-
-  if (!link) {
-    console.log("❌ URL non reconnue comme Deezer ou Qobuz");
-    process.exit(1);
-  }
-
+  if (!link) { console.log("❌ URL non reconnue"); process.exit(1); }
   console.log(`\n🔄 ${link.source} → ...`);
   convert(link.url, link.source)
-    .then((result) => {
-      console.log(`\n📱 Message :\n`);
-      console.log(formatMessage(result));
-    })
+    .then((result) => { console.log(`\n📱 Message :\n`); console.log(formatMessage(result)); })
     .catch(console.error);
 } else {
   // ═════════════════════════════════════════════════════════════
-  // HEALTH CHECK HTTP (requis par Koyeb)
+  // HEALTH CHECK HTTP
   // ═════════════════════════════════════════════════════════════
 
   const PORT = process.env.PORT || 8000;
-
   http
     .createServer((_, res) => {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ status: botStatus, uptime: process.uptime() }));
     })
-    .listen(PORT, () => {
-      console.log(`🩺 Health check sur port ${PORT}`);
-    });
+    .listen(PORT, () => console.log(`🩺 Health check sur port ${PORT}`));
 
   // ═════════════════════════════════════════════════════════════
   // BOT WHATSAPP (BAILEYS)
   // ═════════════════════════════════════════════════════════════
 
   const lastResponse = new Map();
-  let pairingCodeRequested = false;
+  const logger = pino({ level: "silent" });
+
+  function getMessageText(msg) {
+    return (
+      msg.message?.conversation ||
+      msg.message?.extendedTextMessage?.text ||
+      msg.message?.imageMessage?.caption ||
+      msg.message?.videoMessage?.caption ||
+      ""
+    );
+  }
 
   async function startBot() {
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
 
     const sock = makeWASocket({
-      auth: state,
-      printQRInTerminal: false,
-      browser: Browsers.windows("Chrome"),
-      logger: pino({ level: "silent" }),
+      auth: {
+        creds: state.creds,
+        keys: makeCacheableSignalKeyStore
+          ? makeCacheableSignalKeyStore(state.keys, logger)
+          : state.keys,
+      },
+      logger,
+      generateHighQualityLinkPreview: false,
     });
 
-    // Sauvegarde des credentials à chaque mise à jour
+    // Appairage par code (pour déploiement cloud sans QR)
+    if (PHONE_NUMBER && !state.creds.registered) {
+      setTimeout(async () => {
+        try {
+          const code = await sock.requestPairingCode(PHONE_NUMBER);
+          console.log(`\n📱 Code d'appairage : ${code}`);
+          console.log(
+            "   WhatsApp → Appareils connectés → Connecter un appareil → Associer par numéro\n"
+          );
+        } catch (err) {
+          console.error("❌ Erreur pairing code:", err.message);
+        }
+      }, 3000);
+    }
+
     sock.ev.on("creds.update", saveCreds);
 
-    // Gestion de la connexion
-    sock.ev.on("connection.update", async (update) => {
-      const { connection, lastDisconnect, qr } = update;
-
-      // Pairing code : demander un code au lieu de scanner un QR
-      if (!pairingCodeRequested && !sock.authState.creds.registered) {
-        if (connection === "connecting" || qr) {
-          if (!PHONE_NUMBER) {
-            console.log("\n❌ Variable PHONE_NUMBER non définie !");
-            console.log(
-              "   Définir : PHONE_NUMBER=33612345678 (format international sans +)\n"
-            );
-            // Fallback QR
-            if (qr) {
-              console.log("📱 QR de secours :");
-              console.log(
-                `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(qr)}`
-              );
-            }
-            return;
-          }
-
-          pairingCodeRequested = true;
-          try {
-            // Petit délai pour que la connexion WS soit stable
-            await new Promise((r) => setTimeout(r, 3000));
-            const code = await sock.requestPairingCode(PHONE_NUMBER);
-            console.log("\n══════════════════════════════════════");
-            console.log(`   📱 CODE DE JUMELAGE : ${code}`);
-            console.log("══════════════════════════════════════");
-            console.log(
-              "\nSur WhatsApp → Appareils connectés → Connecter un appareil"
-            );
-            console.log(
-              '→ Cliquer "Connecter plutôt avec un numéro de téléphone"'
-            );
-            console.log(`→ Taper le code : ${code}\n`);
-          } catch (error) {
-            console.error("❌ Erreur pairing code:", error.message);
-            pairingCodeRequested = false;
-          }
-        }
+    sock.ev.on("connection.update", ({ connection, lastDisconnect, qr }) => {
+      if (qr && !PHONE_NUMBER) {
+        console.log(`\n📱 Scannez ce QR pour connecter WhatsApp :`);
+        console.log(
+          `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(qr)}`
+        );
+        console.log(
+          "   WhatsApp → Appareils connectés → Connecter un appareil\n"
+        );
       }
 
       if (connection === "close") {
-        botStatus = "disconnected";
-        const statusCode =
-          lastDisconnect?.error?.output?.statusCode ||
-          lastDisconnect?.error?.output?.payload?.statusCode;
+        const statusCode = lastDisconnect?.error?.output?.statusCode;
 
-        console.log("🔌 Déconnecté, code:", statusCode);
-
-        // Si logged out → supprimer la session et reconnecter
         if (statusCode === DisconnectReason.loggedOut) {
-          console.log("🗑️  Session expirée, reconnexion propre...");
-          const fs = require("fs");
-          fs.rmSync(AUTH_DIR, { recursive: true, force: true });
-          pairingCodeRequested = false;
+          botStatus = "logged_out";
+          console.log(
+            "🔌 Session expirée. Supprimez auth_baileys/ et redémarrez."
+          );
+        } else {
+          botStatus = "reconnecting";
+          console.log(
+            `🔄 Déconnecté (code ${statusCode}). Reconnexion dans 5s...`
+          );
+          setTimeout(startBot, 5000);
         }
-
-        // Reconnexion automatique
-        console.log("🔄 Reconnexion dans 5s...");
-        setTimeout(startBot, 5000);
       } else if (connection === "open") {
         botStatus = "connected";
         console.log("✅ Bot connecté !");
         console.log("🎵 Deezer ↔ Qobuz — en écoute...\n");
+      } else if (connection === "connecting") {
+        botStatus = "connecting";
       }
     });
 
-    // Écoute des messages
-    sock.ev.on("messages.upsert", async ({ messages, type }) => {
-      // Ignorer les notifications et les messages historiques
-      if (type !== "notify") return;
+    sock.ev.on("messages.upsert", async (upsert) => {
+      const messages = upsert.messages || [];
+      if (upsert.type !== "notify") return;
 
       for (const msg of messages) {
         try {
-          // Ignorer ses propres messages
           if (msg.key.fromMe) continue;
+          if (!msg.message) continue;
+          if (msg.key.remoteJid === "status@broadcast") continue;
 
-          // Extraire le texte du message
-          const text =
-            msg.message?.conversation ||
-            msg.message?.extendedTextMessage?.text ||
-            "";
-
+          const text = getMessageText(msg);
           if (!text) continue;
 
-          const chatId = msg.key.remoteJid;
+          const jid = msg.key.remoteJid;
 
           // Commande !musicbot
           if (text.toLowerCase().trim() === "!musicbot") {
-            await sock.sendMessage(chatId, {
-              text: `🎵 *Deezer ↔ Qobuz*\n\nColle un lien Deezer ou Qobuz, je te donne l'équivalent sur l'autre plateforme.\n\n💜 Deezer → 🎵 Qobuz\n🎵 Qobuz → 💜 Deezer\n\nFonctionne avec les tracks et les albums.`,
-            });
+            await sock.sendMessage(
+              jid,
+              {
+                text: `🎵 *Deezer ↔ Qobuz*\n\nColle un lien Deezer ou Qobuz, je te donne l'équivalent sur l'autre plateforme.\n\n💜 Deezer → 🎵 Qobuz\n🎵 Qobuz → 💜 Deezer\n\nFonctionne avec les tracks et les albums.`,
+              },
+              { quoted: msg }
+            );
             continue;
           }
 
-          // Détecter un lien musical
+          // Détection et conversion de liens
           const link = detectLink(text);
           if (!link) continue;
 
-          // Cooldown
-          const last = lastResponse.get(chatId);
+          const last = lastResponse.get(jid);
           if (last && Date.now() - last < COOLDOWN_MS) continue;
-          lastResponse.set(chatId, Date.now());
+          lastResponse.set(jid, Date.now());
 
           console.log(`\n🔄 ${link.source} → ...`);
           const result = await convert(link.url, link.source);
-          const response = formatMessage(result);
-
-          // Répondre en citation
-          await sock.sendMessage(chatId, { text: response }, { quoted: msg });
+          await sock.sendMessage(
+            jid,
+            { text: formatMessage(result) },
+            { quoted: msg }
+          );
           console.log("✅ Envoyé\n");
         } catch (error) {
-          console.error("❌ Message handling:", error.message);
+          console.error("❌", error.message);
         }
       }
     });
@@ -527,7 +452,7 @@ if (process.argv[2]) {
     console.warn("⚠️  Qobuz app_id: sera tenté au premier lien")
   );
   startBot().catch((error) => {
-    console.error("❌ Erreur démarrage:", error.message);
+    console.error("❌ Init:", error.message);
     console.log("🔄 Nouvelle tentative dans 15s...");
     setTimeout(() => startBot().catch(console.error), 15000);
   });
