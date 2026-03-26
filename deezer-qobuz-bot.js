@@ -322,9 +322,7 @@ if (process.argv[2]) {
   const lastResponse = new Map();
   const logger = pino({ level: "silent" });
   let reconnectTimer = null;
-  let savedPairingCode = null;
-  let pairingAttempts = 0;
-  const MAX_PAIRING_ATTEMPTS = 12; // 12 × 5s = 60s window to enter the code
+  let pairingCodeSent = false;
 
   function getMessageText(msg) {
     return (
@@ -364,9 +362,10 @@ if (process.argv[2]) {
           ? makeCacheableSignalKeyStore(state.keys, logger)
           : state.keys,
       },
-      printQRInTerminal: !PHONE_NUMBER,
+      printQRInTerminal: false,
       logger,
       generateHighQualityLinkPreview: false,
+      qrTimeout: 120_000, // keep connection alive 2min (default 20s)
     });
 
     sock.ev.on("creds.update", saveCreds);
@@ -385,32 +384,18 @@ if (process.argv[2]) {
       if (connection === "close") {
         const statusCode = lastDisconnect?.error?.output?.statusCode;
 
-        if (statusCode === DisconnectReason.loggedOut) {
+        if (needsPairing && !state.creds.registered) {
+          // During pairing: ALWAYS reconnect, NEVER clean auth
+          // The pairing keys must survive across reconnects
+          botStatus = "reconnecting";
+          console.log(`⏳ Reconnexion (appairage, code=${statusCode})...`);
+          reconnectTimer = setTimeout(startBot, 5000);
+        } else if (statusCode === DisconnectReason.loggedOut) {
           botStatus = "logged_out";
           cleanAuthState();
-          savedPairingCode = null;
-          pairingAttempts = 0;
+          pairingCodeSent = false;
           console.log("🔌 Session expirée. Redémarrage dans 10s...");
           reconnectTimer = setTimeout(startBot, 10000);
-        } else if (needsPairing && !state.creds.registered) {
-          botStatus = "reconnecting";
-          pairingAttempts++;
-
-          if (savedPairingCode && pairingAttempts <= MAX_PAIRING_ATTEMPTS) {
-            // Code was generated — KEEP auth keys, reconnect fast
-            // The socket needs to be alive when user enters the code
-            console.log(
-              `⏳ En attente du code ${savedPairingCode}... (${pairingAttempts}/${MAX_PAIRING_ATTEMPTS})`
-            );
-            reconnectTimer = setTimeout(startBot, 5000);
-          } else {
-            // No code yet, or attempts exhausted — fresh start
-            cleanAuthState();
-            savedPairingCode = null;
-            pairingAttempts = 0;
-            console.log("🔄 Nouveau code dans 30s...");
-            reconnectTimer = setTimeout(startBot, 30000);
-          }
         } else {
           botStatus = "reconnecting";
           console.log(`🔄 Reconnexion dans 3s...`);
@@ -418,8 +403,7 @@ if (process.argv[2]) {
         }
       } else if (connection === "open") {
         botStatus = "connected";
-        savedPairingCode = null;
-        pairingAttempts = 0;
+        pairingCodeSent = false;
         console.log("✅ Bot connecté !");
         console.log("🎵 Deezer ↔ Qobuz — en écoute...\n");
       } else if (connection === "connecting") {
@@ -474,23 +458,19 @@ if (process.argv[2]) {
       }
     });
 
-    // Request pairing code after listeners are set up
-    if (needsPairing) {
+    // Request pairing code only on first attempt (not on reconnects)
+    if (needsPairing && !pairingCodeSent) {
       try {
         await sock.waitForSocketOpen();
-        // Reuse saved code so user doesn't need a new one each reconnect
-        const code = await sock.requestPairingCode(
-          PHONE_NUMBER,
-          savedPairingCode || undefined
+        const code = await sock.requestPairingCode(PHONE_NUMBER);
+        pairingCodeSent = true;
+        console.log(`\n📱 Code d'appairage : ${code}`);
+        console.log(
+          "   WhatsApp → Appareils connectés → Connecter → Associer par numéro"
         );
-        if (!savedPairingCode) {
-          savedPairingCode = code;
-          console.log(`\n📱 Code d'appairage : ${code}`);
-          console.log(
-            "   WhatsApp → Appareils connectés → Connecter → Associer par numéro"
-          );
-          console.log("   ⏳ Vous avez ~60s pour entrer ce code\n");
-        }
+        console.log(
+          "   ⏳ Entrez le code MAINTENANT — le socket reste ouvert ~2min\n"
+        );
       } catch (err) {
         console.error("❌ Erreur pairing:", err.message);
       }
