@@ -11,4 +11,6 @@ RUN npm install --omit=dev
 
 COPY deezer-qobuz-bot.js .
 
+RUN mkdir -p /app/auth_baileys
+
 CMD ["node", "deezer-qobuz-bot.js"]
