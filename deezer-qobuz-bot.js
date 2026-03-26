@@ -423,7 +423,7 @@ if (process.argv[2]) {
 
   client.on("message", async (message) => {
     try {
-      if (message.fromMe) return;
+      //if (message.fromMe) return;
 
       const link = detectLink(message.body);
       if (!link) return;
