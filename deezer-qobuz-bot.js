@@ -370,9 +370,12 @@ if (process.argv[2]) {
   });
 
   client.on("qr", (qr) => {
-    console.log("\n📱 Scanne ce QR code avec WhatsApp :\n");
+    // QR en texte dans les logs (backup)
     qrcode.generate(qr, { small: true });
-    console.log("\nWhatsApp → Appareils connectés → Connecter un appareil\n");
+    // QR en URL cliquable — ouvrir dans un navigateur et scanner
+    console.log("\n📱 Si le QR ci-dessus est illisible, ouvre ce lien :\n");
+    console.log(`https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(qr)}`);
+    console.log("\nPuis scanne avec WhatsApp → Appareils connectés → Connecter un appareil\n");
   });
 
   client.on("ready", () => {
