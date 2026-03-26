@@ -363,12 +363,11 @@ if (process.argv[2]) {
           ? makeCacheableSignalKeyStore(state.keys, logger)
           : state.keys,
       },
+      printQRInTerminal: !PHONE_NUMBER,
       logger,
       generateHighQualityLinkPreview: false,
-      browser: ["Ubuntu", "Chrome", "20.0.04"],
     });
 
-    // Set up event listeners FIRST
     sock.ev.on("creds.update", saveCreds);
 
     sock.ev.on("connection.update", ({ connection, lastDisconnect, qr }) => {
@@ -392,10 +391,9 @@ if (process.argv[2]) {
           reconnectTimer = setTimeout(startBot, 10000);
         } else if (needsPairing) {
           botStatus = "reconnecting";
-          // Clean stale auth keys so next attempt gets fresh crypto
           cleanAuthState();
           console.log(
-            "🔄 Déconnecté pendant l'appairage. Nouveau code dans 60s..."
+            "🔄 Appairage interrompu. Nouveau code dans 60s..."
           );
           reconnectTimer = setTimeout(startBot, 60000);
         } else {
@@ -463,10 +461,11 @@ if (process.argv[2]) {
       }
     });
 
-    // THEN request pairing code (after listeners are set up)
+    // Request pairing code AFTER listeners are set up
+    // waitForSocketOpen() waits for the noise handshake to complete
     if (needsPairing) {
       try {
-        await new Promise((r) => setTimeout(r, 2000));
+        await sock.waitForSocketOpen();
         const code = await sock.requestPairingCode(PHONE_NUMBER);
         console.log(`\n📱 Code d'appairage : ${code}`);
         console.log(
@@ -474,6 +473,7 @@ if (process.argv[2]) {
         );
         console.log("   ⏳ Entrez le code maintenant !\n");
       } catch (err) {
+        // Socket closed before opening — disconnect handler will retry in 60s
         console.error("❌ Erreur pairing code:", err.message);
       }
     }
