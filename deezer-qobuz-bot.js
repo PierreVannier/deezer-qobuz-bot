@@ -11,6 +11,18 @@ const qrcode = require("qrcode-terminal");
 const http = require("http");
 
 // ═══════════════════════════════════════════════════════════════
+// PROTECTION CRASH — ne jamais laisser le process mourir
+// ═══════════════════════════════════════════════════════════════
+
+process.on("unhandledRejection", (reason) => {
+  console.error("⚠️  Unhandled rejection:", reason);
+});
+
+process.on("uncaughtException", (error) => {
+  console.error("⚠️  Uncaught exception:", error.message);
+});
+
+// ═══════════════════════════════════════════════════════════════
 // CONFIGURATION
 // ═══════════════════════════════════════════════════════════════
 
@@ -385,11 +397,17 @@ if (process.argv[2]) {
     puppeteer: puppeteerConfig,
     webVersionCache: {
       type: "remote",
-      remotePath: "https://raw.githubusercontent.com/nicedayzhu/whatsapp-web-current/main/src/"
+      remotePath:
+        "https://raw.githubusercontent.com/nicedayzhu/whatsapp-web-current/main/src/",
     },
+    qrMaxRetries: 10,
   });
 
   client.on("qr", (qr) => {
+    if (!qr || qr === "undefined" || qr.includes("undefined")) {
+      console.log("⚠️  QR invalide reçu, attente du suivant...");
+      return;
+    }
     qrcode.generate(qr, { small: true });
     console.log("\n📱 Si le QR ci-dessus est illisible, ouvre ce lien :\n");
     console.log(
@@ -398,6 +416,10 @@ if (process.argv[2]) {
     console.log(
       "\nPuis scanne avec WhatsApp → Appareils connectés → Connecter un appareil\n"
     );
+  });
+
+  client.on("loading_screen", (percent, message) => {
+    console.log(`⏳ Chargement: ${percent}% — ${message}`);
   });
 
   client.on("ready", () => {
@@ -413,17 +435,25 @@ if (process.argv[2]) {
 
   client.on("auth_failure", (msg) => {
     botStatus = "auth_failed";
-    console.error("❌ Auth:", msg);
+    console.error("❌ Auth failure:", msg);
+    console.log("🔄 Redémarrage dans 10s...");
+    setTimeout(() => {
+      client.destroy().then(() => client.initialize()).catch(console.error);
+    }, 10000);
   });
 
   client.on("disconnected", (reason) => {
     botStatus = "disconnected";
     console.log("🔌 Déconnecté:", reason);
+    console.log("🔄 Redémarrage dans 10s...");
+    setTimeout(() => {
+      client.initialize().catch(console.error);
+    }, 10000);
   });
 
   client.on("message", async (message) => {
     try {
-      //if (message.fromMe) return;
+      if (message.fromMe) return;
 
       const link = detectLink(message.body);
       if (!link) return;
@@ -454,5 +484,9 @@ if (process.argv[2]) {
   getQobuzAppId().catch(() =>
     console.warn("⚠️  Qobuz app_id: sera tenté au premier lien")
   );
-  client.initialize();
+  client.initialize().catch((error) => {
+    console.error("❌ Erreur d'initialisation:", error.message);
+    console.log("🔄 Nouvelle tentative dans 15s...");
+    setTimeout(() => client.initialize().catch(console.error), 15000);
+  });
 }
