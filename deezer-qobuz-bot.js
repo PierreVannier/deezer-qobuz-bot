@@ -383,6 +383,10 @@ if (process.argv[2]) {
   const client = new Client({
     authStrategy: new LocalAuth({ dataPath: "/app/.wwebjs_auth" }),
     puppeteer: puppeteerConfig,
+    webVersionCache: {
+      type: "remote",
+      remotePath: "https://raw.githubusercontent.com/nicedayzhu/whatsapp-web-current/main/src/"
+    },
   });
 
   client.on("qr", (qr) => {
