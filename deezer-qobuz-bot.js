@@ -15,6 +15,7 @@ const {
 } = require("@whiskeysockets/baileys");
 const pino = require("pino");
 const http = require("http");
+const fs = require("fs");
 const path = require("path");
 
 // ═══════════════════════════════════════════════════════════════
@@ -332,6 +333,19 @@ if (process.argv[2]) {
     );
   }
 
+  // Clean stale auth state to force fresh pairing keys
+  function cleanAuthState() {
+    try {
+      if (!fs.existsSync(AUTH_DIR)) return;
+      for (const file of fs.readdirSync(AUTH_DIR)) {
+        fs.unlinkSync(path.join(AUTH_DIR, file));
+      }
+      console.log("🗑️  Auth state nettoyé (fresh start)");
+    } catch (err) {
+      console.error("⚠️  Erreur nettoyage auth:", err.message);
+    }
+  }
+
   async function startBot() {
     // Prevent overlapping reconnections
     if (reconnectTimer) {
@@ -351,24 +365,10 @@ if (process.argv[2]) {
       },
       logger,
       generateHighQualityLinkPreview: false,
+      browser: ["Ubuntu", "Chrome", "20.0.04"],
     });
 
-    // Appairage par code (pour déploiement cloud sans QR)
-    if (needsPairing) {
-      setTimeout(async () => {
-        try {
-          const code = await sock.requestPairingCode(PHONE_NUMBER);
-          console.log(`\n📱 Code d'appairage : ${code}`);
-          console.log(
-            "   WhatsApp → Appareils connectés → Connecter un appareil → Associer par numéro"
-          );
-          console.log("   ⏳ Vous avez ~60s pour entrer le code\n");
-        } catch (err) {
-          console.error("❌ Erreur pairing code:", err.message);
-        }
-      }, 3000);
-    }
-
+    // Set up event listeners FIRST
     sock.ev.on("creds.update", saveCreds);
 
     sock.ev.on("connection.update", ({ connection, lastDisconnect, qr }) => {
@@ -387,18 +387,23 @@ if (process.argv[2]) {
 
         if (statusCode === DisconnectReason.loggedOut) {
           botStatus = "logged_out";
+          cleanAuthState();
+          console.log("🔌 Session expirée. Redémarrage dans 10s...");
+          reconnectTimer = setTimeout(startBot, 10000);
+        } else if (needsPairing) {
+          botStatus = "reconnecting";
+          // Clean stale auth keys so next attempt gets fresh crypto
+          cleanAuthState();
           console.log(
-            "🔌 Session expirée. Supprimez auth_baileys/ et redémarrez."
+            "🔄 Déconnecté pendant l'appairage. Nouveau code dans 60s..."
           );
+          reconnectTimer = setTimeout(startBot, 60000);
         } else {
           botStatus = "reconnecting";
-          // During pairing: wait 60s so user has time to enter the code
-          // After authenticated: quick 5s reconnect
-          const delay = needsPairing ? 60000 : 5000;
           console.log(
-            `🔄 Déconnecté (code ${statusCode}). Reconnexion dans ${delay / 1000}s...`
+            `🔄 Déconnecté (code ${statusCode}). Reconnexion dans 5s...`
           );
-          reconnectTimer = setTimeout(startBot, delay);
+          reconnectTimer = setTimeout(startBot, 5000);
         }
       } else if (connection === "open") {
         botStatus = "connected";
@@ -457,6 +462,21 @@ if (process.argv[2]) {
         }
       }
     });
+
+    // THEN request pairing code (after listeners are set up)
+    if (needsPairing) {
+      try {
+        await new Promise((r) => setTimeout(r, 2000));
+        const code = await sock.requestPairingCode(PHONE_NUMBER);
+        console.log(`\n📱 Code d'appairage : ${code}`);
+        console.log(
+          "   WhatsApp → Appareils connectés → Connecter → Associer par numéro"
+        );
+        console.log("   ⏳ Entrez le code maintenant !\n");
+      } catch (err) {
+        console.error("❌ Erreur pairing code:", err.message);
+      }
+    }
   }
 
   console.log("🚀 Démarrage...");
