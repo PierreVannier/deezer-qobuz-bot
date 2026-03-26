@@ -1,0 +1,421 @@
+// deezer-qobuz-bot.js — Bot WhatsApp Deezer ↔ Qobuz (fichier unique)
+//
+// Local :  npm install && node deezer-qobuz-bot.js
+// Docker : docker build -t music-bot . && docker run -it music-bot
+// Test :   node deezer-qobuz-bot.js "https://open.qobuz.com/track/125637689"
+//
+// Aucune clé API requise. L'app_id Qobuz est scrapé depuis le web player.
+
+const { Client, LocalAuth } = require("whatsapp-web.js");
+const qrcode = require("qrcode-terminal");
+
+// ═══════════════════════════════════════════════════════════════
+// CONFIGURATION
+// ═══════════════════════════════════════════════════════════════
+
+const COOLDOWN_MS = 3000;
+const QOBUZ_REFRESH_MS = 24 * 60 * 60 * 1000;
+
+const DEEZER_DOMAINS = ["deezer.com", "link.deezer.com", "deezer.page.link"];
+const QOBUZ_DOMAINS = ["qobuz.com", "open.qobuz.com", "play.qobuz.com"];
+
+let qobuzAppId = null;
+let qobuzAppIdTime = 0;
+
+// ═══════════════════════════════════════════════════════════════
+// DÉTECTION DE LIENS
+// ═══════════════════════════════════════════════════════════════
+
+function detectLink(text) {
+  const urls = text.match(/https?:\/\/[^\s<>"']+/gi);
+  if (!urls) return null;
+
+  for (const url of urls) {
+    try {
+      const domain = new URL(url).hostname.replace(/^www\./, "");
+      if (DEEZER_DOMAINS.some((d) => domain === d || domain.endsWith("." + d)))
+        return { url, source: "deezer" };
+      if (QOBUZ_DOMAINS.some((d) => domain === d || domain.endsWith("." + d)))
+        return { url, source: "qobuz" };
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+// ═══════════════════════════════════════════════════════════════
+// RÉSOLUTION SHORT LINKS
+// ═══════════════════════════════════════════════════════════════
+
+async function resolveUrl(url) {
+  const domain = new URL(url).hostname.replace(/^www\./, "");
+  const isShort = ["link.deezer.com", "deezer.page.link"].some(
+    (d) => domain === d
+  );
+  if (!isShort) return url;
+
+  try {
+    const resp = await fetch(url, { redirect: "manual" });
+    const location = resp.headers.get("location");
+    if (!location) return url;
+
+    try {
+      const dest = new URL(location).searchParams.get("dest");
+      if (dest) {
+        const parsed = new URL(dest);
+        return `${parsed.origin}${parsed.pathname}`;
+      }
+    } catch {}
+
+    return resolveUrl(location);
+  } catch {
+    return url;
+  }
+}
+
+function extractId(url) {
+  const path = new URL(url).pathname;
+  const track = path.match(/\/(?:browse\/)?track\/(\w+)/);
+  if (track) return { type: "track", id: track[1] };
+  const album = path.match(/\/(?:browse\/)?album\/([^/?]+)/);
+  if (album) return { type: "album", id: album[1] };
+  return { type: "unknown", id: null };
+}
+
+// ═══════════════════════════════════════════════════════════════
+// QOBUZ : SCRAPE APP_ID + API
+// ═══════════════════════════════════════════════════════════════
+
+async function getQobuzAppId() {
+  if (qobuzAppId && Date.now() - qobuzAppIdTime < QOBUZ_REFRESH_MS) {
+    return qobuzAppId;
+  }
+
+  console.log("🔍 Extraction app_id Qobuz...");
+  try {
+    const html = await (await fetch("https://play.qobuz.com/login")).text();
+    const bundlePath = html.match(/src="([^"]*bundle[^"]*\.js)"/)?.[1];
+    if (!bundlePath) throw new Error("bundle.js introuvable");
+
+    const bundle = await (
+      await fetch(`https://play.qobuz.com${bundlePath}`)
+    ).text();
+    const appId = bundle.match(/appId:"(\d{9,10})"/)?.[1];
+    if (!appId) throw new Error("app_id introuvable");
+
+    qobuzAppId = appId;
+    qobuzAppIdTime = Date.now();
+    console.log(`✅ Qobuz app_id: ${appId}`);
+    return appId;
+  } catch (error) {
+    console.error(`❌ Qobuz scrape: ${error.message}`);
+    if (qobuzAppId) return qobuzAppId;
+    throw error;
+  }
+}
+
+async function qobuzGetTrack(trackId) {
+  const appId = await getQobuzAppId();
+  const data = await (
+    await fetch(
+      `https://www.qobuz.com/api.json/0.2/track/get?track_id=${trackId}&app_id=${appId}`
+    )
+  ).json();
+  if (data.status === "error") return null;
+
+  return {
+    title: data.title,
+    artist: data.performer?.name,
+    album: data.album?.title,
+    isrc: data.isrc || null,
+    duration: data.duration,
+    bitDepth: data.maximum_bit_depth,
+    sampleRate: data.maximum_sampling_rate,
+  };
+}
+
+async function qobuzGetAlbum(albumId) {
+  const appId = await getQobuzAppId();
+  const data = await (
+    await fetch(
+      `https://www.qobuz.com/api.json/0.2/album/get?album_id=${albumId}&app_id=${appId}`
+    )
+  ).json();
+  if (data.status === "error") return null;
+
+  return {
+    title: data.title,
+    artist: data.artist?.name,
+    album: data.title,
+    isrc: null,
+    bitDepth: data.maximum_bit_depth,
+    sampleRate: data.maximum_sampling_rate,
+  };
+}
+
+async function qobuzSearch(query, type = "track") {
+  const appId = await getQobuzAppId();
+  const endpoint = type === "album" ? "album/search" : "track/search";
+  const data = await (
+    await fetch(
+      `https://www.qobuz.com/api.json/0.2/${endpoint}?query=${encodeURIComponent(query)}&limit=5&app_id=${appId}`
+    )
+  ).json();
+
+  const items = type === "album" ? data.albums?.items : data.tracks?.items;
+  if (!items?.length) return null;
+
+  const item = items[0];
+  const hiRes =
+    item.maximum_bit_depth > 16
+      ? ` _(${item.maximum_bit_depth}bit/${item.maximum_sampling_rate}kHz)_`
+      : "";
+
+  return {
+    url: `https://open.qobuz.com/${type}/${item.id}`,
+    title: item.title,
+    artist: item.performer?.name || item.artist?.name,
+    hiRes,
+  };
+}
+
+// ═══════════════════════════════════════════════════════════════
+// DEEZER : API PUBLIQUE
+// ═══════════════════════════════════════════════════════════════
+
+async function deezerGetTrack(trackId) {
+  const data = await (
+    await fetch(`https://api.deezer.com/track/${trackId}`)
+  ).json();
+  if (data.error) return null;
+  return {
+    title: data.title,
+    artist: data.artist?.name,
+    album: data.album?.title,
+    isrc: data.isrc || null,
+  };
+}
+
+async function deezerGetAlbum(albumId) {
+  const data = await (
+    await fetch(`https://api.deezer.com/album/${albumId}`)
+  ).json();
+  if (data.error) return null;
+  return {
+    title: data.title,
+    artist: data.artist?.name,
+    album: data.title,
+    isrc: null,
+  };
+}
+
+async function deezerSearchByIsrc(isrc) {
+  const data = await (
+    await fetch(`https://api.deezer.com/2.0/track/isrc:${isrc}`)
+  ).json();
+  if (data.error) return null;
+  return `https://www.deezer.com/track/${data.id}`;
+}
+
+async function deezerSearch(query, type = "track") {
+  const suffix = type === "album" ? "/album" : "";
+  const data = await (
+    await fetch(
+      `https://api.deezer.com/search${suffix}?q=${encodeURIComponent(query)}&limit=5`
+    )
+  ).json();
+  if (!data.data?.length) return null;
+  const item = data.data[0];
+  return type === "album"
+    ? `https://www.deezer.com/album/${item.id}`
+    : `https://www.deezer.com/track/${item.id}`;
+}
+
+// ═══════════════════════════════════════════════════════════════
+// CONVERSION PRINCIPALE
+// ═══════════════════════════════════════════════════════════════
+
+async function convert(originalUrl, source) {
+  const url = await resolveUrl(originalUrl);
+  const { type, id } = extractId(url);
+  if (!id) return { error: "Impossible d'extraire l'ID depuis l'URL" };
+
+  console.log(`   📎 ${source} ${type} #${id}`);
+
+  let meta = null;
+  let targetUrl = null;
+  let hiRes = "";
+
+  if (source === "deezer") {
+    meta =
+      type === "album" ? await deezerGetAlbum(id) : await deezerGetTrack(id);
+    if (!meta) return { error: "Track/album introuvable sur Deezer" };
+
+    console.log(`   📋 ${meta.artist} — ${meta.title}`);
+
+    const result = await qobuzSearch(`${meta.artist} ${meta.title}`, type);
+    if (result) {
+      targetUrl = result.url;
+      hiRes = result.hiRes || "";
+    }
+  } else {
+    meta =
+      type === "album" ? await qobuzGetAlbum(id) : await qobuzGetTrack(id);
+    if (!meta) return { error: "Track/album introuvable sur Qobuz" };
+
+    hiRes =
+      meta.bitDepth > 16
+        ? ` _(${meta.bitDepth}bit/${meta.sampleRate}kHz)_`
+        : "";
+
+    console.log(
+      `   📋 ${meta.artist} — ${meta.title} (ISRC: ${meta.isrc || "—"})`
+    );
+
+    if (meta.isrc) targetUrl = await deezerSearchByIsrc(meta.isrc);
+    if (!targetUrl)
+      targetUrl = await deezerSearch(`${meta.artist} ${meta.title}`, type);
+  }
+
+  return {
+    title: meta.title,
+    artist: meta.artist,
+    album: meta.album,
+    source,
+    sourceUrl: url,
+    targetUrl,
+    hiRes,
+    type,
+  };
+}
+
+// ═══════════════════════════════════════════════════════════════
+// FORMATAGE MESSAGE WHATSAPP
+// ═══════════════════════════════════════════════════════════════
+
+function formatMessage(result) {
+  if (result.error) return `❌ ${result.error}`;
+
+  const { title, artist, album, source, sourceUrl, targetUrl, hiRes } = result;
+  let msg = "";
+
+  if (artist && title) {
+    msg += `🎶 *${artist}* — _${title}_\n`;
+    if (album && album !== title) msg += `   💿 ${album}\n`;
+    msg += "\n";
+  }
+
+  if (source === "deezer") {
+    msg += `💜 Deezer _(source)_\n${sourceUrl}\n\n`;
+    msg += targetUrl
+      ? `🎵 Qobuz${hiRes}\n${targetUrl}`
+      : `🎵 Qobuz — ⚠️ non trouvé`;
+  } else {
+    msg += `🎵 Qobuz${hiRes} _(source)_\n${sourceUrl}\n\n`;
+    msg += targetUrl
+      ? `💜 Deezer\n${targetUrl}`
+      : `💜 Deezer — ⚠️ non trouvé`;
+  }
+
+  return msg;
+}
+
+// ═══════════════════════════════════════════════════════════════
+// MODE CLI (test sans WhatsApp)
+// ═══════════════════════════════════════════════════════════════
+
+if (process.argv[2]) {
+  const testUrl = process.argv[2];
+  const link = detectLink(testUrl);
+
+  if (!link) {
+    console.log("❌ URL non reconnue comme Deezer ou Qobuz");
+    process.exit(1);
+  }
+
+  console.log(`\n🔄 ${link.source} → ...`);
+  convert(link.url, link.source)
+    .then((result) => {
+      console.log(`\n📱 Message :\n`);
+      console.log(formatMessage(result));
+    })
+    .catch(console.error);
+} else {
+  // ═════════════════════════════════════════════════════════════
+  // MODE BOT WHATSAPP
+  // ═════════════════════════════════════════════════════════════
+
+  const lastResponse = new Map();
+
+  const puppeteerConfig = {
+    headless: true,
+    args: [
+      "--no-sandbox",
+      "--disable-setuid-sandbox",
+      "--disable-dev-shm-usage",
+      "--disable-gpu",
+      "--single-process",
+    ],
+  };
+
+  // En Docker : utiliser le Chromium système
+  if (process.env.PUPPETEER_EXECUTABLE_PATH) {
+    puppeteerConfig.executablePath = process.env.PUPPETEER_EXECUTABLE_PATH;
+  }
+
+  const client = new Client({
+    authStrategy: new LocalAuth({ dataPath: "/app/.wwebjs_auth" }),
+    puppeteer: puppeteerConfig,
+  });
+
+  client.on("qr", (qr) => {
+    console.log("\n📱 Scanne ce QR code avec WhatsApp :\n");
+    qrcode.generate(qr, { small: true });
+    console.log("\nWhatsApp → Appareils connectés → Connecter un appareil\n");
+  });
+
+  client.on("ready", () => {
+    console.log("✅ Bot connecté !");
+    console.log("🎵 Deezer ↔ Qobuz — en écoute...\n");
+  });
+
+  client.on("authenticated", () => console.log("🔐 Session OK"));
+  client.on("auth_failure", (msg) => console.error("❌ Auth:", msg));
+  client.on("disconnected", (reason) => console.log("🔌 Déconnecté:", reason));
+
+  client.on("message", async (message) => {
+    try {
+      if (message.fromMe) return;
+
+      const link = detectLink(message.body);
+      if (!link) return;
+
+      const chatId = (await message.getChat()).id._serialized;
+      const last = lastResponse.get(chatId);
+      if (last && Date.now() - last < COOLDOWN_MS) return;
+      lastResponse.set(chatId, Date.now());
+
+      console.log(`\n🔄 ${link.source} → ...`);
+      const result = await convert(link.url, link.source);
+      await message.reply(formatMessage(result));
+      console.log("✅ Envoyé\n");
+    } catch (error) {
+      console.error("❌", error.message);
+    }
+  });
+
+  client.on("message", async (message) => {
+    if (message.body.toLowerCase().trim() === "!musicbot") {
+      await message.reply(
+        `🎵 *Deezer ↔ Qobuz*\n\nColle un lien Deezer ou Qobuz, je te donne l'équivalent sur l'autre plateforme.\n\n💜 Deezer → 🎵 Qobuz\n🎵 Qobuz → 💜 Deezer\n\nFonctionne avec les tracks et les albums.`
+      );
+    }
+  });
+
+  console.log("🚀 Démarrage...");
+  getQobuzAppId().catch(() =>
+    console.warn("⚠️  Qobuz app_id: sera tenté au premier lien")
+  );
+  client.initialize();
+}
