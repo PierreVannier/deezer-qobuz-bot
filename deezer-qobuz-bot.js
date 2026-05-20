@@ -1,4 +1,4 @@
-// deezer-qobuz-bot.js — Bot WhatsApp Deezer → Qobuz / Qobuz → Spotify (Baileys)
+// deezer-qobuz-bot.js — Bot WhatsApp Deezer/Spotify ↔ Qobuz (Baileys)
 //
 // npm install && node deezer-qobuz-bot.js
 // Test : node deezer-qobuz-bot.js "https://open.qobuz.com/track/9140029"
@@ -85,6 +85,7 @@ if (process.env.AUTH_CREDS) {
 
 const DEEZER_DOMAINS = ["deezer.com", "link.deezer.com", "deezer.page.link"];
 const QOBUZ_DOMAINS = ["qobuz.com", "open.qobuz.com", "play.qobuz.com"];
+const SPOTIFY_DOMAINS = ["spotify.com", "spotify.link"];
 
 let qobuzAppId = null;
 let qobuzAppIdTime = 0;
@@ -107,6 +108,8 @@ function detectLink(text) {
         return { url, source: "deezer" };
       if (QOBUZ_DOMAINS.some((d) => domain === d || domain.endsWith("." + d)))
         return { url, source: "qobuz" };
+      if (SPOTIFY_DOMAINS.some((d) => domain === d || domain.endsWith("." + d)))
+        return { url, source: "spotify" };
     } catch {
       continue;
     }
@@ -120,7 +123,7 @@ function detectLink(text) {
 
 async function resolveUrl(url) {
   const domain = new URL(url).hostname.replace(/^www\./, "");
-  const isShort = ["link.deezer.com", "deezer.page.link"].some(
+  const isShort = ["link.deezer.com", "deezer.page.link", "spotify.link"].some(
     (d) => domain === d
   );
   if (!isShort) return url;
@@ -146,9 +149,9 @@ async function resolveUrl(url) {
 
 function extractId(url) {
   const p = new URL(url).pathname;
-  const track = p.match(/\/(?:browse\/)?track\/(\w+)/);
+  const track = p.match(/\/(?:(?:intl-[a-z]{2}|[a-z]{2}(?:-[a-z]{2})?)\/)?(?:browse\/)?track\/([A-Za-z0-9_-]+)/i);
   if (track) return { type: "track", id: track[1] };
-  const album = p.match(/\/(?:browse\/)?album\/([^/?]+)/);
+  const album = p.match(/\/(?:(?:intl-[a-z]{2}|[a-z]{2}(?:-[a-z]{2})?)\/)?(?:browse\/)?album\/([^/?]+)/i);
   if (album) return { type: "album", id: album[1] };
   return { type: "unknown", id: null };
 }
@@ -241,7 +244,10 @@ async function qobuzSearch(query, type = "track") {
   ).json();
   const items = type === "album" ? data.albums?.items : data.tracks?.items;
   if (!items?.length) return null;
-  const item = items[0];
+  return qobuzResultFromItem(items[0], type);
+}
+
+function qobuzResultFromItem(item, type = "track") {
   const hiRes =
     item.maximum_bit_depth > 16
       ? ` _(${item.maximum_bit_depth}bit/${item.maximum_sampling_rate}kHz)_`
@@ -250,6 +256,56 @@ async function qobuzSearch(query, type = "track") {
     url: `https://open.qobuz.com/${type}/${item.id}`,
     hiRes,
   };
+}
+
+async function qobuzSearchByIsrc(isrc) {
+  if (!isrc) return null;
+  const appId = await getQobuzAppId();
+  const data = await (
+    await fetch(
+      `https://www.qobuz.com/api.json/0.2/track/search?query=${encodeURIComponent(isrc)}&limit=5&app_id=${appId}`
+    )
+  ).json();
+  const items = data.tracks?.items || [];
+  const item =
+    items.find((candidate) => candidate.isrc?.toUpperCase() === isrc.toUpperCase()) ||
+    items[0];
+  return item ? qobuzResultFromItem(item, "track") : null;
+}
+
+async function qobuzSearchAlbumByUpc(upc) {
+  if (!upc) return null;
+  const candidates = [upc];
+  if (/^\d{12}$/.test(upc)) candidates.push(`0${upc}`);
+
+  const appId = await getQobuzAppId();
+  for (const candidate of candidates) {
+    const data = await (
+      await fetch(
+        `https://www.qobuz.com/api.json/0.2/album/search?query=${encodeURIComponent(candidate)}&limit=5&app_id=${appId}`
+      )
+    ).json();
+    const items = data.albums?.items || [];
+    const item = items.find((album) => candidates.includes(album.upc)) || items[0];
+    if (item) return qobuzResultFromItem(item, "album");
+  }
+  return null;
+}
+
+async function qobuzFind(meta, type = "track") {
+  let result = null;
+
+  if (type === "track" && meta.isrc) {
+    result = await qobuzSearchByIsrc(meta.isrc);
+    if (result) return result;
+  }
+
+  if (type === "album" && meta.upc) {
+    result = await qobuzSearchAlbumByUpc(meta.upc);
+    if (result) return result;
+  }
+
+  return qobuzSearch(`${meta.artist || ""} ${meta.title || ""}`.trim(), type);
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -330,6 +386,40 @@ async function spotifySearch(query, type = "track") {
 
   const items = type === "album" ? data.albums?.items : data.tracks?.items;
   return items || [];
+}
+
+async function spotifyGetTrack(trackId) {
+  const token = await getSpotifyToken();
+  const params = new URLSearchParams({ market: SPOTIFY_MARKET });
+  const resp = await fetch(`https://api.spotify.com/v1/tracks/${trackId}?${params}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const data = await resp.json();
+  if (!resp.ok) return null;
+  return {
+    title: cleanText(data.name),
+    artist: cleanText((data.artists || []).map((artist) => artist.name).join(", ")),
+    album: cleanText(data.album?.name),
+    isrc: data.external_ids?.isrc || null,
+    upc: null,
+  };
+}
+
+async function spotifyGetAlbum(albumId) {
+  const token = await getSpotifyToken();
+  const params = new URLSearchParams({ market: SPOTIFY_MARKET });
+  const resp = await fetch(`https://api.spotify.com/v1/albums/${albumId}?${params}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const data = await resp.json();
+  if (!resp.ok) return null;
+  return {
+    title: cleanText(data.name),
+    artist: cleanText((data.artists || []).map((artist) => artist.name).join(", ")),
+    album: cleanText(data.name),
+    isrc: null,
+    upc: data.external_ids?.upc || null,
+  };
 }
 
 function normalizeText(value) {
@@ -413,15 +503,15 @@ async function convert(originalUrl, source) {
   let meta = null;
   let targetUrl = null;
   let hiRes = "";
-  const target = source === "deezer" ? "qobuz" : "spotify";
+  const target = source === "qobuz" ? "spotify" : "qobuz";
 
   if (source === "deezer") {
     meta = type === "album" ? await deezerGetAlbum(id) : await deezerGetTrack(id);
     if (!meta) return { error: "Track/album introuvable sur Deezer" };
     console.log(`   📋 ${meta.artist} — ${meta.title}`);
-    const result = await qobuzSearch(`${meta.artist} ${meta.title}`, type);
+    const result = await qobuzFind(meta, type);
     if (result) { targetUrl = result.url; hiRes = result.hiRes || ""; }
-  } else {
+  } else if (source === "qobuz") {
     meta = type === "album" ? await qobuzGetAlbum(id) : await qobuzGetTrack(id);
     if (!meta) return { error: "Track/album introuvable sur Qobuz" };
     hiRes = meta.bitDepth > 16 ? ` _(${meta.bitDepth}bit/${meta.sampleRate}kHz)_` : "";
@@ -431,6 +521,16 @@ async function convert(originalUrl, source) {
     } catch (error) {
       return { error: `Spotify: ${error.message}` };
     }
+  } else if (source === "spotify") {
+    try {
+      meta = type === "album" ? await spotifyGetAlbum(id) : await spotifyGetTrack(id);
+    } catch (error) {
+      return { error: `Spotify: ${error.message}` };
+    }
+    if (!meta) return { error: "Track/album introuvable sur Spotify" };
+    console.log(`   📋 ${meta.artist} — ${meta.title} (ISRC: ${meta.isrc || "—"}, UPC: ${meta.upc || "—"})`);
+    const result = await qobuzFind(meta, type);
+    if (result) { targetUrl = result.url; hiRes = result.hiRes || ""; }
   }
 
   return { title: meta.title, artist: meta.artist, album: meta.album, source, sourceUrl: url, targetUrl, hiRes, type, target };
@@ -455,11 +555,14 @@ function formatMessage(result) {
   if (source === "deezer") {
     msg += `💜 Deezer _(source)_\n${sourceUrl}\n\n`;
     msg += targetUrl ? `🎵 Qobuz${hiRes}\n${targetUrl}` : `🎵 Qobuz — ⚠️ non trouvé`;
-  } else {
+  } else if (source === "qobuz") {
     msg += `🎵 Qobuz${hiRes} _(source)_\n${sourceUrl}\n\n`;
     msg += targetUrl
       ? `🟢 Spotify\n${targetUrl}`
       : `🟢 ${target === "spotify" ? "Spotify" : "Deezer"} — ⚠️ non trouvé`;
+  } else if (source === "spotify") {
+    msg += `🟢 Spotify _(source)_\n${sourceUrl}\n\n`;
+    msg += targetUrl ? `🎵 Qobuz${hiRes}\n${targetUrl}` : `🎵 Qobuz — ⚠️ non trouvé`;
   }
 
   return msg;
@@ -591,7 +694,7 @@ if (process.argv[2]) {
         botStatus = "connected";
         pairingCodeSent = false;
         console.log("✅ Bot connecté !");
-        console.log("🎵 Deezer → Qobuz / Qobuz → Spotify — en écoute...\n");
+        console.log("🎵 Deezer/Spotify ↔ Qobuz — en écoute...\n");
       } else if (connection === "connecting") {
         botStatus = "connecting";
       }
@@ -618,7 +721,7 @@ if (process.argv[2]) {
             await sock.sendMessage(
               jid,
               {
-                text: `🎵 *Music bot*\n\nColle un lien Deezer ou Qobuz, je te donne l'équivalent.\n\n💜 Deezer → 🎵 Qobuz\n🎵 Qobuz → 🟢 Spotify\n\nFonctionne avec les tracks et les albums.`,
+                text: `🎵 *Music bot*\n\nColle un lien Deezer, Spotify ou Qobuz, je te donne l'équivalent.\n\n💜 Deezer → 🎵 Qobuz\n🟢 Spotify → 🎵 Qobuz\n🎵 Qobuz → 🟢 Spotify\n\nFonctionne avec les tracks et les albums.`,
               },
               { quoted: msg }
             );
