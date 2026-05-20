@@ -189,6 +189,19 @@ function titleWithVersion(title, version) {
   return `${cleanedTitle} (${cleanedVersion})`;
 }
 
+function qobuzBookletFromGoodies(goodies) {
+  if (!Array.isArray(goodies)) return null;
+  const goodie = goodies.find((item) => {
+    const url = item.url || item.original_url || "";
+    return item.file_format_id === 21 || url.toLowerCase().endsWith(".pdf");
+  });
+  if (!goodie) return null;
+  return {
+    name: cleanText(goodie.name) || "Livret Qobuz",
+    url: goodie.url || goodie.original_url,
+  };
+}
+
 // ═══════════════════════════════════════════════════════════════
 // QOBUZ : SCRAPE APP_ID + API
 // ═══════════════════════════════════════════════════════════════
@@ -239,6 +252,7 @@ async function qobuzGetTrack(trackId) {
     artist: cleanText(data.performer?.name || data.album?.artist?.name),
     album: cleanText(data.album?.title),
     isrc: data.isrc || null,
+    booklet: qobuzBookletFromGoodies(data.album?.goodies),
     bitDepth: data.maximum_bit_depth,
     sampleRate: data.maximum_sampling_rate,
   };
@@ -258,6 +272,7 @@ async function qobuzGetAlbum(albumId) {
     album: titleWithVersion(data.title, data.version),
     upc: data.upc || null,
     isrc: null,
+    booklet: qobuzBookletFromGoodies(data.goodies),
     bitDepth: data.maximum_bit_depth,
     sampleRate: data.maximum_sampling_rate,
   };
@@ -668,7 +683,7 @@ async function convert(originalUrl, source) {
     if (result) { targetUrl = result.url; hiRes = result.hiRes || ""; }
   }
 
-  return { title: meta.title, artist: meta.artist, album: meta.album, source, sourceUrl: url, targetUrl, appleUrl, hiRes, type, target };
+  return { title: meta.title, artist: meta.artist, album: meta.album, source, sourceUrl: url, targetUrl, appleUrl, hiRes, type, target, booklet: meta.booklet || null };
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -678,7 +693,7 @@ async function convert(originalUrl, source) {
 function formatMessage(result) {
   if (result.error) return `❌ ${result.error}`;
 
-  const { title, artist, album, source, sourceUrl, targetUrl, appleUrl, hiRes, target } = result;
+  const { title, artist, album, source, sourceUrl, targetUrl, appleUrl, hiRes, target, booklet } = result;
   let msg = "";
 
   if (artist && title) {
@@ -697,6 +712,9 @@ function formatMessage(result) {
       : `🟢 ${target === "spotify" ? "Spotify" : "Deezer"} — ⚠️ non trouvé`;
     msg += "\n\n";
     msg += appleUrl ? `🍎 Apple Music\n${appleUrl}` : `🍎 Apple Music — ⚠️ non trouvé`;
+    if (booklet?.url) {
+      msg += `\n\n📖 ${booklet.name || "Livret Qobuz"}\n${booklet.url}`;
+    }
   } else if (source === "spotify") {
     msg += `🟢 Spotify _(source)_\n${sourceUrl}\n\n`;
     msg += targetUrl ? `🎵 Qobuz${hiRes}\n${targetUrl}` : `🎵 Qobuz — ⚠️ non trouvé`;

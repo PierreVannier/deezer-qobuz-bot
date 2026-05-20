@@ -1,6 +1,6 @@
 # 🎵 Bot WhatsApp Deezer/Spotify/Apple Music ↔ Qobuz
 
-Bot WhatsApp qui convertit automatiquement les liens Deezer, Spotify et Apple Music en Qobuz, et les liens Qobuz en Spotify + Apple Music.
+Bot WhatsApp qui convertit automatiquement les liens Deezer, Spotify et Apple Music en Qobuz, et les liens Qobuz en Spotify + Apple Music. Quand un album Qobuz contient un livret numérique PDF, le lien du livret est ajouté à la réponse.
 Basé sur [Baileys](https://github.com/WhiskeySockets/Baileys) — pas de Puppeteer, pas de Chromium, ~50 Mo de RAM.
 
 ## Test CLI
