@@ -1,8 +1,33 @@
 {
   "name": "deezer-qobuz-bot",
   "version": "2.0.0",
+  "description": "WhatsApp bot that converts Deezer, Spotify and Apple Music links to Qobuz, and Qobuz links to Spotify and Apple Music.",
+  "license": "MIT",
+  "author": "Flint Company",
+  "homepage": "https://github.com/flint-company/deezer-qobuz-bot#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/flint-company/deezer-qobuz-bot.git"
+  },
+  "bugs": {
+    "url": "https://github.com/flint-company/deezer-qobuz-bot/issues"
+  },
+  "keywords": [
+    "apple-music",
+    "baileys",
+    "deezer",
+    "music",
+    "qobuz",
+    "spotify",
+    "whatsapp"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
-    "start": "node deezer-qobuz-bot.js"
+    "start": "node deezer-qobuz-bot.js",
+    "check": "node --check deezer-qobuz-bot.js",
+    "test": "npm run check"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "^7.0.0-rc.9",

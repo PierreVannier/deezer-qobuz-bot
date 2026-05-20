@@ -2,7 +2,14 @@ node_modules
 auth_baileys
 .wwebjs_auth
 .wwebjs_cache
+.env
+.env.*
+auth_creds_base64.txt
+npm-debug.log*
+.DS_Store
 .git
+.github
+.claude
+*.pdf
 .gitignore
 README.md
-Claude.pdf

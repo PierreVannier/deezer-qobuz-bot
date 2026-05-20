@@ -1,0 +1,52 @@
+name: Bug report
+description: Report a reproducible problem
+title: "Bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Do not paste secrets, pairing codes, `.env` values, or WhatsApp auth files.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Describe the problem clearly.
+    validations:
+      required: true
+  - type: dropdown
+    id: direction
+    attributes:
+      label: Conversion direction
+      options:
+        - Deezer -> Qobuz
+        - Spotify -> Qobuz
+        - Apple Music -> Qobuz
+        - Qobuz -> Spotify + Apple Music
+        - WhatsApp connection
+        - Deployment
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: sample-url
+    attributes:
+      label: Public sample URL
+      description: Share a public music URL that reproduces the issue, if possible.
+      placeholder: "https://open.qobuz.com/album/..."
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs
+      render: text
+  - type: input
+    id: node
+    attributes:
+      label: Node.js version
+      placeholder: "20.x"

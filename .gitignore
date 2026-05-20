@@ -1,6 +1,16 @@
 node_modules/
+npm-debug.log*
+.DS_Store
+.claude/
+
 auth_baileys/
 .wwebjs_auth/
 .wwebjs_cache/
+
 .env
+.env.*
+!.env.example
 auth_creds_base64.txt
+
+# Downloaded music platform booklets and local reference files.
+*.pdf
