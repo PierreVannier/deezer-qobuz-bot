@@ -1,4 +1,4 @@
-// deezer-qobuz-bot.js — Bot WhatsApp Deezer/Spotify ↔ Qobuz (Baileys)
+// deezer-qobuz-bot.js — Bot WhatsApp Deezer/Spotify/Apple Music ↔ Qobuz (Baileys)
 //
 // npm install && node deezer-qobuz-bot.js
 // Test : node deezer-qobuz-bot.js "https://open.qobuz.com/track/9140029"
@@ -8,6 +8,7 @@
 //   PORT         — port health check HTTP (défaut: 8000)
 //   SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET — identifiants Spotify Web API
 //   SPOTIFY_MARKET — marché Spotify de recherche (défaut: FR)
+//   APPLE_COUNTRY — pays utilisé pour la recherche Apple Music (défaut: FR)
 
 const {
   default: makeWASocket,
@@ -71,6 +72,7 @@ const PHONE_NUMBER = process.env.PHONE_NUMBER || null;
 const SPOTIFY_CLIENT_ID = process.env.SPOTIFY_CLIENT_ID || null;
 const SPOTIFY_CLIENT_SECRET = process.env.SPOTIFY_CLIENT_SECRET || null;
 const SPOTIFY_MARKET = process.env.SPOTIFY_MARKET || "FR";
+const APPLE_COUNTRY = process.env.APPLE_COUNTRY || "FR";
 const QOBUZ_FALLBACK_APP_ID = "712109809";
 
 // Restore session from env var (for cloud deployment)
@@ -86,6 +88,7 @@ if (process.env.AUTH_CREDS) {
 const DEEZER_DOMAINS = ["deezer.com", "link.deezer.com", "deezer.page.link"];
 const QOBUZ_DOMAINS = ["qobuz.com", "open.qobuz.com", "play.qobuz.com"];
 const SPOTIFY_DOMAINS = ["spotify.com", "spotify.link"];
+const APPLE_DOMAINS = ["music.apple.com"];
 
 let qobuzAppId = null;
 let qobuzAppIdTime = 0;
@@ -110,6 +113,8 @@ function detectLink(text) {
         return { url, source: "qobuz" };
       if (SPOTIFY_DOMAINS.some((d) => domain === d || domain.endsWith("." + d)))
         return { url, source: "spotify" };
+      if (APPLE_DOMAINS.some((d) => domain === d || domain.endsWith("." + d)))
+        return { url, source: "apple" };
     } catch {
       continue;
     }
@@ -147,8 +152,22 @@ async function resolveUrl(url) {
   }
 }
 
-function extractId(url) {
-  const p = new URL(url).pathname;
+function extractId(url, source = null) {
+  const parsed = new URL(url);
+  const p = parsed.pathname;
+
+  if (source === "apple") {
+    const trackId = parsed.searchParams.get("i");
+    if (trackId) return { type: "track", id: trackId };
+
+    const parts = p.split("/").filter(Boolean);
+    const id = parts.at(-1);
+    const kind = parts.at(-3);
+    if (kind === "song" && id) return { type: "track", id };
+    if (kind === "album" && id) return { type: "album", id };
+    return { type: "unknown", id: null };
+  }
+
   const track = p.match(/\/(?:(?:intl-[a-z]{2}|[a-z]{2}(?:-[a-z]{2})?)\/)?(?:browse\/)?track\/([A-Za-z0-9_-]+)/i);
   if (track) return { type: "track", id: track[1] };
   const album = p.match(/\/(?:(?:intl-[a-z]{2}|[a-z]{2}(?:-[a-z]{2})?)\/)?(?:browse\/)?album\/([^/?]+)/i);
@@ -158,6 +177,16 @@ function extractId(url) {
 
 function cleanText(value) {
   return typeof value === "string" ? value.trim() : value;
+}
+
+function titleWithVersion(title, version) {
+  const cleanedTitle = cleanText(title);
+  const cleanedVersion = cleanText(version);
+  if (!cleanedTitle || !cleanedVersion) return cleanedTitle;
+  if (cleanedTitle.toLowerCase().includes(cleanedVersion.toLowerCase())) {
+    return cleanedTitle;
+  }
+  return `${cleanedTitle} (${cleanedVersion})`;
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -224,9 +253,9 @@ async function qobuzGetAlbum(albumId) {
   ).json();
   if (data.status === "error") return null;
   return {
-    title: cleanText(data.title),
+    title: titleWithVersion(data.title, data.version),
     artist: cleanText(data.artist?.name || data.artists?.[0]?.name),
-    album: cleanText(data.title),
+    album: titleWithVersion(data.title, data.version),
     upc: data.upc || null,
     isrc: null,
     bitDepth: data.maximum_bit_depth,
@@ -490,18 +519,109 @@ async function spotifyFind(meta, type = "track") {
 }
 
 // ═══════════════════════════════════════════════════════════════
+// APPLE MUSIC : ITUNES SEARCH API PUBLIQUE
+// ═══════════════════════════════════════════════════════════════
+
+async function appleApi(path, params) {
+  const query = new URLSearchParams({ country: APPLE_COUNTRY, ...params });
+  const resp = await fetch(`https://itunes.apple.com/${path}?${query}`);
+  const data = await resp.json();
+  if (!resp.ok) throw new Error("Erreur Apple Music");
+  return data;
+}
+
+function cleanAppleUrl(url) {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    parsed.searchParams.delete("uo");
+    return parsed.toString();
+  } catch {
+    return url;
+  }
+}
+
+async function appleLookup(id, type = "track") {
+  const entity = type === "album" ? "album" : "song";
+  const data = await appleApi("lookup", { id, entity });
+  return data.results?.[0] || null;
+}
+
+async function appleGetTrack(trackId) {
+  const item = await appleLookup(trackId, "track");
+  if (!item || item.kind !== "song") return null;
+  return {
+    title: cleanText(item.trackName),
+    artist: cleanText(item.artistName),
+    album: cleanText(item.collectionName),
+    isrc: null,
+    upc: null,
+  };
+}
+
+async function appleGetAlbum(albumId) {
+  const item = await appleLookup(albumId, "album");
+  if (!item || item.wrapperType !== "collection") return null;
+  return {
+    title: cleanText(item.collectionName),
+    artist: cleanText(item.artistName),
+    album: cleanText(item.collectionName),
+    isrc: null,
+    upc: null,
+  };
+}
+
+async function appleSearch(query, type = "track") {
+  const entity = type === "album" ? "album" : "song";
+  const data = await appleApi("search", { term: query, entity, limit: "5" });
+  return data.results || [];
+}
+
+function scoreAppleItem(item, meta, type) {
+  const wantedTitle = normalizeText(meta.title);
+  const wantedArtist = normalizeText(meta.artist);
+  const wantedAlbum = normalizeText(meta.album);
+  const itemTitle = normalizeText(type === "album" ? item.collectionName : item.trackName);
+  const itemArtists = normalizeText([item.artistName, item.collectionArtistName].filter(Boolean).join(" "));
+  const itemAlbum = normalizeText(item.collectionName);
+
+  let score = 0;
+  if (itemTitle === wantedTitle) score += 5;
+  else if (itemTitle.includes(wantedTitle) || wantedTitle.includes(itemTitle)) score += 2;
+  if (itemArtists.includes(wantedArtist) || wantedArtist.includes(itemArtists)) score += 4;
+  if (wantedAlbum && itemAlbum === wantedAlbum) score += 3;
+  else if (wantedAlbum && (itemAlbum.includes(wantedAlbum) || wantedAlbum.includes(itemAlbum))) score += 1;
+  return score;
+}
+
+function bestAppleResult(items, meta, type) {
+  if (!items.length) return null;
+  return items
+    .map((item) => ({ item, score: scoreAppleItem(item, meta, type) }))
+    .sort((a, b) => b.score - a.score)[0].item;
+}
+
+async function appleFind(meta, type = "track") {
+  const query = `${meta.artist || ""} ${meta.title || ""}`.trim();
+  const item = bestAppleResult(await appleSearch(query, type), meta, type);
+  if (!item) return null;
+  return cleanAppleUrl(type === "album" ? item.collectionViewUrl : item.trackViewUrl);
+}
+
+// ═══════════════════════════════════════════════════════════════
 // CONVERSION PRINCIPALE
 // ═══════════════════════════════════════════════════════════════
 
 async function convert(originalUrl, source) {
   const url = await resolveUrl(originalUrl);
-  const { type, id } = extractId(url);
+  const { type, id } = extractId(url, source);
   if (!id) return { error: "Impossible d'extraire l'ID depuis l'URL" };
 
   console.log(`   📎 ${source} ${type} #${id}`);
 
   let meta = null;
   let targetUrl = null;
+  let appleUrl = null;
   let hiRes = "";
   const target = source === "qobuz" ? "spotify" : "qobuz";
 
@@ -521,6 +641,11 @@ async function convert(originalUrl, source) {
     } catch (error) {
       return { error: `Spotify: ${error.message}` };
     }
+    try {
+      appleUrl = await appleFind(meta, type);
+    } catch (error) {
+      console.error(`❌ Apple Music: ${error.message}`);
+    }
   } else if (source === "spotify") {
     try {
       meta = type === "album" ? await spotifyGetAlbum(id) : await spotifyGetTrack(id);
@@ -531,9 +656,19 @@ async function convert(originalUrl, source) {
     console.log(`   📋 ${meta.artist} — ${meta.title} (ISRC: ${meta.isrc || "—"}, UPC: ${meta.upc || "—"})`);
     const result = await qobuzFind(meta, type);
     if (result) { targetUrl = result.url; hiRes = result.hiRes || ""; }
+  } else if (source === "apple") {
+    try {
+      meta = type === "album" ? await appleGetAlbum(id) : await appleGetTrack(id);
+    } catch (error) {
+      return { error: `Apple Music: ${error.message}` };
+    }
+    if (!meta) return { error: "Track/album introuvable sur Apple Music" };
+    console.log(`   📋 ${meta.artist} — ${meta.title}`);
+    const result = await qobuzFind(meta, type);
+    if (result) { targetUrl = result.url; hiRes = result.hiRes || ""; }
   }
 
-  return { title: meta.title, artist: meta.artist, album: meta.album, source, sourceUrl: url, targetUrl, hiRes, type, target };
+  return { title: meta.title, artist: meta.artist, album: meta.album, source, sourceUrl: url, targetUrl, appleUrl, hiRes, type, target };
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -543,7 +678,7 @@ async function convert(originalUrl, source) {
 function formatMessage(result) {
   if (result.error) return `❌ ${result.error}`;
 
-  const { title, artist, album, source, sourceUrl, targetUrl, hiRes, target } = result;
+  const { title, artist, album, source, sourceUrl, targetUrl, appleUrl, hiRes, target } = result;
   let msg = "";
 
   if (artist && title) {
@@ -560,8 +695,13 @@ function formatMessage(result) {
     msg += targetUrl
       ? `🟢 Spotify\n${targetUrl}`
       : `🟢 ${target === "spotify" ? "Spotify" : "Deezer"} — ⚠️ non trouvé`;
+    msg += "\n\n";
+    msg += appleUrl ? `🍎 Apple Music\n${appleUrl}` : `🍎 Apple Music — ⚠️ non trouvé`;
   } else if (source === "spotify") {
     msg += `🟢 Spotify _(source)_\n${sourceUrl}\n\n`;
+    msg += targetUrl ? `🎵 Qobuz${hiRes}\n${targetUrl}` : `🎵 Qobuz — ⚠️ non trouvé`;
+  } else if (source === "apple") {
+    msg += `🍎 Apple Music _(source)_\n${sourceUrl}\n\n`;
     msg += targetUrl ? `🎵 Qobuz${hiRes}\n${targetUrl}` : `🎵 Qobuz — ⚠️ non trouvé`;
   }
 
@@ -694,7 +834,7 @@ if (process.argv[2]) {
         botStatus = "connected";
         pairingCodeSent = false;
         console.log("✅ Bot connecté !");
-        console.log("🎵 Deezer/Spotify ↔ Qobuz — en écoute...\n");
+        console.log("🎵 Deezer/Spotify/Apple Music ↔ Qobuz — en écoute...\n");
       } else if (connection === "connecting") {
         botStatus = "connecting";
       }
@@ -721,7 +861,7 @@ if (process.argv[2]) {
             await sock.sendMessage(
               jid,
               {
-                text: `🎵 *Music bot*\n\nColle un lien Deezer, Spotify ou Qobuz, je te donne l'équivalent.\n\n💜 Deezer → 🎵 Qobuz\n🟢 Spotify → 🎵 Qobuz\n🎵 Qobuz → 🟢 Spotify\n\nFonctionne avec les tracks et les albums.`,
+                text: `🎵 *Music bot*\n\nColle un lien Deezer, Spotify, Apple Music ou Qobuz, je te donne l'équivalent.\n\n💜 Deezer → 🎵 Qobuz\n🟢 Spotify → 🎵 Qobuz\n🍎 Apple Music → 🎵 Qobuz\n🎵 Qobuz → 🟢 Spotify + 🍎 Apple Music\n\nFonctionne avec les tracks et les albums.`,
               },
               { quoted: msg }
             );

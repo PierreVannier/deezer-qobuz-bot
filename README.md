@@ -1,6 +1,6 @@
-# 🎵 Bot WhatsApp Deezer/Spotify ↔ Qobuz
+# 🎵 Bot WhatsApp Deezer/Spotify/Apple Music ↔ Qobuz
 
-Bot WhatsApp qui convertit automatiquement les liens Deezer et Spotify en Qobuz, et les liens Qobuz en Spotify.
+Bot WhatsApp qui convertit automatiquement les liens Deezer, Spotify et Apple Music en Qobuz, et les liens Qobuz en Spotify + Apple Music.
 Basé sur [Baileys](https://github.com/WhiskeySockets/Baileys) — pas de Puppeteer, pas de Chromium, ~50 Mo de RAM.
 
 ## Test CLI
@@ -9,6 +9,7 @@ Basé sur [Baileys](https://github.com/WhiskeySockets/Baileys) — pas de Puppet
 npm install
 SPOTIFY_CLIENT_ID=xxx SPOTIFY_CLIENT_SECRET=yyy node deezer-qobuz-bot.js "https://open.qobuz.com/track/9140029"   # Qobuz → Spotify
 node deezer-qobuz-bot.js "https://open.spotify.com/track/5CMjjywI0eZMixPeqNd75R"                                  # Spotify → Qobuz
+node deezer-qobuz-bot.js "https://music.apple.com/fr/album/lose-yourself-to-dance/617154241?i=617154363"          # Apple Music → Qobuz
 node deezer-qobuz-bot.js "https://link.deezer.com/s/xxx"            # Deezer → Qobuz
 ```
 
@@ -55,6 +56,7 @@ Dans le dashboard Koyeb (app.koyeb.com) :
 | `SPOTIFY_CLIENT_ID` | `...` | Client ID d'une app Spotify Developer |
 | `SPOTIFY_CLIENT_SECRET` | `...` | Client secret d'une app Spotify Developer |
 | `SPOTIFY_MARKET` | `FR` | Marché utilisé pour la recherche Spotify |
+| `APPLE_COUNTRY` | `FR` | Pays utilisé pour la recherche Apple Music |
 
 ### 4. Volume persistant (recommandé)
 
@@ -74,7 +76,7 @@ Le code d'appairage apparaît dans les logs. Le saisir dans WhatsApp (Appareils 
 
 ```
 deezer-qobuz-bot/
-├── deezer-qobuz-bot.js   # Bot + conversion Deezer/Spotify ↔ Qobuz
+├── deezer-qobuz-bot.js   # Bot + conversion Deezer/Spotify/Apple Music ↔ Qobuz
 ├── package.json
 ├── Dockerfile
 ├── .dockerignore
