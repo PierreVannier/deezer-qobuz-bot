@@ -1,13 +1,13 @@
-# 🎵 Bot WhatsApp Deezer ↔ Qobuz
+# 🎵 Bot WhatsApp Deezer → Qobuz / Qobuz → Spotify
 
-Bot WhatsApp qui convertit automatiquement les liens Deezer en Qobuz et vice versa.
+Bot WhatsApp qui convertit automatiquement les liens Deezer en Qobuz, et les liens Qobuz en Spotify.
 Basé sur [Baileys](https://github.com/WhiskeySockets/Baileys) — pas de Puppeteer, pas de Chromium, ~50 Mo de RAM.
 
 ## Test CLI
 
 ```bash
 npm install
-node deezer-qobuz-bot.js "https://open.qobuz.com/track/125637689"   # Qobuz → Deezer
+SPOTIFY_CLIENT_ID=xxx SPOTIFY_CLIENT_SECRET=yyy node deezer-qobuz-bot.js "https://open.qobuz.com/track/9140029"   # Qobuz → Spotify
 node deezer-qobuz-bot.js "https://link.deezer.com/s/xxx"            # Deezer → Qobuz
 ```
 
@@ -51,6 +51,9 @@ Dans le dashboard Koyeb (app.koyeb.com) :
 |----------|--------|-------------|
 | `PHONE_NUMBER` | `33612345678` | Numéro WhatsApp avec indicatif pays, chiffres uniquement |
 | `PORT` | `8000` | Port du health check (défaut) |
+| `SPOTIFY_CLIENT_ID` | `...` | Client ID d'une app Spotify Developer |
+| `SPOTIFY_CLIENT_SECRET` | `...` | Client secret d'une app Spotify Developer |
+| `SPOTIFY_MARKET` | `FR` | Marché utilisé pour la recherche Spotify |
 
 ### 4. Volume persistant (recommandé)
 
@@ -70,7 +73,7 @@ Le code d'appairage apparaît dans les logs. Le saisir dans WhatsApp (Appareils 
 
 ```
 deezer-qobuz-bot/
-├── deezer-qobuz-bot.js   # Bot + conversion Deezer ↔ Qobuz
+├── deezer-qobuz-bot.js   # Bot + conversion Deezer → Qobuz / Qobuz → Spotify
 ├── package.json
 ├── Dockerfile
 ├── .dockerignore
