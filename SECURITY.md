@@ -27,5 +27,6 @@ Never commit:
 - `.wwebjs_cache/`
 - `.claude/`
 - `auth_creds_base64.txt`
+- `chat_settings.json`
 
 If any of these are leaked, rotate the relevant credentials and unlink the WhatsApp device.

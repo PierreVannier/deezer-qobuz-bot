@@ -9,6 +9,7 @@
 //   SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET — identifiants Spotify Web API
 //   SPOTIFY_MARKET — marché Spotify de recherche (défaut: FR)
 //   APPLE_COUNTRY — pays utilisé pour la recherche Apple Music (défaut: FR)
+//   CHAT_SETTINGS_PATH — fichier JSON des préférences par conversation
 
 const {
   default: makeWASocket,
@@ -74,6 +75,8 @@ const SPOTIFY_CLIENT_SECRET = process.env.SPOTIFY_CLIENT_SECRET || null;
 const SPOTIFY_MARKET = process.env.SPOTIFY_MARKET || "FR";
 const APPLE_COUNTRY = process.env.APPLE_COUNTRY || "FR";
 const QOBUZ_FALLBACK_APP_ID = "712109809";
+const CHAT_SETTINGS_PATH =
+  process.env.CHAT_SETTINGS_PATH || path.join(AUTH_DIR, "chat_settings.json");
 
 // Restore session from env var (for cloud deployment)
 if (process.env.AUTH_CREDS) {
@@ -89,6 +92,23 @@ const DEEZER_DOMAINS = ["deezer.com", "link.deezer.com", "deezer.page.link"];
 const QOBUZ_DOMAINS = ["qobuz.com", "open.qobuz.com", "play.qobuz.com"];
 const SPOTIFY_DOMAINS = ["spotify.com", "spotify.link"];
 const APPLE_DOMAINS = ["music.apple.com"];
+const PLATFORM_LABELS = {
+  apple: "Apple Music",
+  deezer: "Deezer",
+  qobuz: "Qobuz",
+  spotify: "Spotify",
+};
+const CONVERSION_OPTIONS = [
+  { id: "1", key: "qobuz:spotify", source: "qobuz", target: "spotify", label: "Qobuz → Spotify" },
+  { id: "2", key: "qobuz:apple", source: "qobuz", target: "apple", label: "Qobuz → Apple Music" },
+  { id: "3", key: "spotify:qobuz", source: "spotify", target: "qobuz", label: "Spotify → Qobuz" },
+  { id: "4", key: "apple:qobuz", source: "apple", target: "qobuz", label: "Apple Music → Qobuz" },
+  { id: "5", key: "deezer:qobuz", source: "deezer", target: "qobuz", label: "Deezer → Qobuz" },
+];
+const DEFAULT_CONVERSION_KEYS = CONVERSION_OPTIONS.map((option) => option.key);
+const CONVERSION_BY_KEY = new Map(
+  CONVERSION_OPTIONS.map((option) => [option.key, option])
+);
 
 let qobuzAppId = null;
 let qobuzAppIdTime = 0;
@@ -120,6 +140,199 @@ function detectLink(text) {
     }
   }
   return null;
+}
+
+// ═══════════════════════════════════════════════════════════════
+// CONFIGURATION PAR CONVERSATION
+// ═══════════════════════════════════════════════════════════════
+
+function loadChatSettings() {
+  try {
+    if (!fs.existsSync(CHAT_SETTINGS_PATH)) return { chats: {} };
+    const settings = JSON.parse(fs.readFileSync(CHAT_SETTINGS_PATH, "utf8"));
+    return settings && typeof settings === "object"
+      ? { chats: settings.chats && typeof settings.chats === "object" ? settings.chats : {} }
+      : { chats: {} };
+  } catch (error) {
+    console.error(`⚠️  Chat settings ignorés: ${error.message}`);
+    return { chats: {} };
+  }
+}
+
+function saveChatSettings(settings) {
+  fs.mkdirSync(path.dirname(CHAT_SETTINGS_PATH), { recursive: true });
+  fs.writeFileSync(CHAT_SETTINGS_PATH, `${JSON.stringify(settings, null, 2)}\n`);
+}
+
+function normalizeConversionKeys(keys, fallback = DEFAULT_CONVERSION_KEYS) {
+  if (!Array.isArray(keys)) return [...fallback];
+
+  const normalized = [];
+  for (const key of keys) {
+    if (CONVERSION_BY_KEY.has(key) && !normalized.includes(key)) {
+      normalized.push(key);
+    }
+  }
+  return normalized;
+}
+
+function getChatEnabledConversionKeys(settings, jid) {
+  return normalizeConversionKeys(settings.chats?.[jid]?.conversions);
+}
+
+function setChatEnabledConversionKeys(settings, jid, keys) {
+  settings.chats ||= {};
+  settings.chats[jid] = {
+    conversions: normalizeConversionKeys(keys, []),
+    updatedAt: new Date().toISOString(),
+  };
+  saveChatSettings(settings);
+}
+
+function resetChatSettings(settings, jid) {
+  if (settings.chats?.[jid]) {
+    delete settings.chats[jid];
+    saveChatSettings(settings);
+  }
+}
+
+function conversionTargetsForSource(source, enabledKeys) {
+  const enabled = new Set(enabledKeys);
+  return CONVERSION_OPTIONS.filter(
+    (option) => option.source === source && enabled.has(option.key)
+  );
+}
+
+function normalizeConversionToken(token) {
+  return token
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .replace(/apple[\s_-]*music/g, "apple")
+    .replace(/(?:->|=>|→|>)/g, ":")
+    .replace(/[^a-z0-9:]/g, "");
+}
+
+function conversionKeyFromParts(source, target) {
+  const key = `${source}:${target}`;
+  return CONVERSION_BY_KEY.has(key) ? key : null;
+}
+
+function parseConversionSelection(args) {
+  const raw = args.join(" ").trim();
+  if (!raw) return { error: "Indique au moins une conversion." };
+
+  const keys = new Set();
+  const text = raw
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .replace(/apple\s+music/g, "apple");
+
+  if (/\b(all|tout|toutes)\b/.test(text)) {
+    return { keys: [...DEFAULT_CONVERSION_KEYS] };
+  }
+
+  for (const match of text.matchAll(
+    /\b(deezer|spotify|apple|qobuz)\s*(?:->|=>|→|>|:|vers|to)\s*(deezer|spotify|apple|qobuz)\b/g
+  )) {
+    const key = conversionKeyFromParts(match[1], match[2]);
+    if (key) keys.add(key);
+  }
+
+  for (const token of raw.split(/[,\s]+/).filter(Boolean)) {
+    const normalized = normalizeConversionToken(token);
+    const byNumber = CONVERSION_OPTIONS.find((option) => option.id === normalized);
+    if (byNumber) {
+      keys.add(byNumber.key);
+      continue;
+    }
+
+    const byKey = conversionKeyFromParts(
+      normalized.split(":")[0],
+      normalized.split(":")[1]
+    );
+    if (byKey) keys.add(byKey);
+  }
+
+  if (!keys.size) {
+    return { error: "Conversion non reconnue. Utilise les numéros ou le format `qobuz>spotify`." };
+  }
+  return { keys: [...keys] };
+}
+
+function formatConversionRows(enabledKeys) {
+  const enabled = new Set(enabledKeys);
+  return CONVERSION_OPTIONS.map((option) => {
+    const mark = enabled.has(option.key) ? "✅" : "⬜";
+    return `${mark} ${option.id}. ${option.label}`;
+  }).join("\n");
+}
+
+function formatChatConfig(settings, jid) {
+  const enabledKeys = getChatEnabledConversionKeys(settings, jid);
+  return `🎛️ *Configuration de ce chat*\n\n${formatConversionRows(enabledKeys)}\n\nCommandes :\n• \`!musicbot only 1 4\` — garde seulement Qobuz → Spotify et Apple Music → Qobuz\n• \`!musicbot enable 2\`\n• \`!musicbot disable 3\`\n• \`!musicbot reset\``;
+}
+
+function formatMusicBotHelp(settings, jid) {
+  return `🎵 *Music bot*\n\nColle un lien Deezer, Spotify, Apple Music ou Qobuz, je réponds avec les plateformes activées pour ce chat.\n\n${formatConversionRows(getChatEnabledConversionKeys(settings, jid))}\n\nConfiguration : \`!musicbot config\``;
+}
+
+function handleMusicBotCommand(text, jid, settings) {
+  const trimmed = text.trim();
+  if (!/^!musicbot\b/i.test(trimmed)) return null;
+
+  const parts = trimmed.split(/\s+/);
+  const action = (parts[1] || "help").toLowerCase();
+  const args = parts.slice(2);
+
+  if (["help", "aide"].includes(action)) {
+    return formatMusicBotHelp(settings, jid);
+  }
+
+  if (["config", "settings", "preferences", "préférences"].includes(action)) {
+    return formatChatConfig(settings, jid);
+  }
+
+  if (["reset", "default", "defaults"].includes(action)) {
+    resetChatSettings(settings, jid);
+    return `♻️ Configuration réinitialisée pour ce chat.\n\n${formatChatConfig(settings, jid)}`;
+  }
+
+  if (["only", "set", "use"].includes(action)) {
+    const selection = parseConversionSelection(args);
+    if (selection.error) return `⚠️ ${selection.error}\n\n${formatChatConfig(settings, jid)}`;
+    setChatEnabledConversionKeys(settings, jid, selection.keys);
+    return `✅ Conversions remplacées pour ce chat.\n\n${formatChatConfig(settings, jid)}`;
+  }
+
+  if (["enable", "on", "add", "activer"].includes(action)) {
+    const selection = parseConversionSelection(args);
+    if (selection.error) return `⚠️ ${selection.error}\n\n${formatChatConfig(settings, jid)}`;
+    const enabled = new Set(getChatEnabledConversionKeys(settings, jid));
+    for (const key of selection.keys) enabled.add(key);
+    setChatEnabledConversionKeys(settings, jid, [...enabled]);
+    return `✅ Conversion activée.\n\n${formatChatConfig(settings, jid)}`;
+  }
+
+  if (["disable", "off", "remove", "desactiver", "désactiver"].includes(action)) {
+    const selection = parseConversionSelection(args);
+    if (selection.error) return `⚠️ ${selection.error}\n\n${formatChatConfig(settings, jid)}`;
+    const enabled = new Set(getChatEnabledConversionKeys(settings, jid));
+    for (const key of selection.keys) enabled.delete(key);
+    setChatEnabledConversionKeys(settings, jid, [...enabled]);
+    return `✅ Conversion désactivée.\n\n${formatChatConfig(settings, jid)}`;
+  }
+
+  return `⚠️ Commande inconnue.\n\n${formatChatConfig(settings, jid)}`;
+}
+
+function formatDisabledConversionMessage(source) {
+  const available = CONVERSION_OPTIONS
+    .filter((option) => option.source === source)
+    .map((option) => option.label)
+    .join(", ");
+  return `⚙️ Les conversions depuis ${PLATFORM_LABELS[source] || source} sont désactivées dans ce chat.\n\nDisponibles : ${available}\n\nCommande : \`!musicbot config\``;
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -627,18 +840,26 @@ async function appleFind(meta, type = "track") {
 // CONVERSION PRINCIPALE
 // ═══════════════════════════════════════════════════════════════
 
-async function convert(originalUrl, source) {
+async function convert(originalUrl, source, enabledConversions = DEFAULT_CONVERSION_KEYS) {
   const url = await resolveUrl(originalUrl);
   const { type, id } = extractId(url, source);
   if (!id) return { error: "Impossible d'extraire l'ID depuis l'URL" };
 
   console.log(`   📎 ${source} ${type} #${id}`);
 
+  const requestedTargets = conversionTargetsForSource(source, enabledConversions).map(
+    (option) => option.target
+  );
+  if (!requestedTargets.length) {
+    return { error: `Aucune conversion active depuis ${PLATFORM_LABELS[source] || source}` };
+  }
+
   let meta = null;
   let targetUrl = null;
   let appleUrl = null;
   let hiRes = "";
   const target = source === "qobuz" ? "spotify" : "qobuz";
+  const targetErrors = {};
 
   if (source === "deezer") {
     meta = type === "album" ? await deezerGetAlbum(id) : await deezerGetTrack(id);
@@ -651,15 +872,20 @@ async function convert(originalUrl, source) {
     if (!meta) return { error: "Track/album introuvable sur Qobuz" };
     hiRes = meta.bitDepth > 16 ? ` _(${meta.bitDepth}bit/${meta.sampleRate}kHz)_` : "";
     console.log(`   📋 ${meta.artist} — ${meta.title} (ISRC: ${meta.isrc || "—"})`);
-    try {
-      targetUrl = await spotifyFind(meta, type);
-    } catch (error) {
-      return { error: `Spotify: ${error.message}` };
+    if (requestedTargets.includes("spotify")) {
+      try {
+        targetUrl = await spotifyFind(meta, type);
+      } catch (error) {
+        targetErrors.spotify = error.message;
+      }
     }
-    try {
-      appleUrl = await appleFind(meta, type);
-    } catch (error) {
-      console.error(`❌ Apple Music: ${error.message}`);
+    if (requestedTargets.includes("apple")) {
+      try {
+        appleUrl = await appleFind(meta, type);
+      } catch (error) {
+        targetErrors.apple = error.message;
+        console.error(`❌ Apple Music: ${error.message}`);
+      }
     }
   } else if (source === "spotify") {
     try {
@@ -683,7 +909,21 @@ async function convert(originalUrl, source) {
     if (result) { targetUrl = result.url; hiRes = result.hiRes || ""; }
   }
 
-  return { title: meta.title, artist: meta.artist, album: meta.album, source, sourceUrl: url, targetUrl, appleUrl, hiRes, type, target, booklet: meta.booklet || null };
+  return {
+    title: meta.title,
+    artist: meta.artist,
+    album: meta.album,
+    source,
+    sourceUrl: url,
+    targetUrl,
+    appleUrl,
+    hiRes,
+    type,
+    target,
+    targetErrors,
+    requestedTargets,
+    booklet: meta.booklet || null,
+  };
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -693,8 +933,23 @@ async function convert(originalUrl, source) {
 function formatMessage(result) {
   if (result.error) return `❌ ${result.error}`;
 
-  const { title, artist, album, source, sourceUrl, targetUrl, appleUrl, hiRes, target, booklet } = result;
+  const {
+    title,
+    artist,
+    album,
+    source,
+    sourceUrl,
+    targetUrl,
+    appleUrl,
+    hiRes,
+    target,
+    targetErrors = {},
+    requestedTargets = ["qobuz", "spotify", "apple"],
+    booklet,
+  } = result;
   let msg = "";
+  const wantsSpotify = requestedTargets.includes("spotify");
+  const wantsApple = requestedTargets.includes("apple");
 
   if (artist && title) {
     msg += `🎶 *${artist}* — _${title}_\n`;
@@ -707,12 +962,23 @@ function formatMessage(result) {
     msg += targetUrl ? `🎵 Qobuz${hiRes}\n${targetUrl}` : `🎵 Qobuz — ⚠️ non trouvé`;
   } else if (source === "qobuz") {
     msg += `🎵 Qobuz${hiRes} _(source)_\n${sourceUrl}\n\n`;
-    msg += targetUrl
-      ? `🟢 Spotify\n${targetUrl}`
-      : `🟢 ${target === "spotify" ? "Spotify" : "Deezer"} — ⚠️ non trouvé`;
-    msg += "\n\n";
-    msg += appleUrl ? `🍎 Apple Music\n${appleUrl}` : `🍎 Apple Music — ⚠️ non trouvé`;
-    if (booklet?.url) {
+    const lines = [];
+    if (wantsSpotify) {
+      lines.push(
+        targetUrl
+          ? `🟢 Spotify\n${targetUrl}`
+          : `🟢 ${target === "spotify" ? "Spotify" : "Deezer"} — ⚠️ ${targetErrors.spotify || "non trouvé"}`
+      );
+    }
+    if (wantsApple) {
+      lines.push(
+        appleUrl
+          ? `🍎 Apple Music\n${appleUrl}`
+          : `🍎 Apple Music — ⚠️ ${targetErrors.apple || "non trouvé"}`
+      );
+    }
+    msg += lines.join("\n\n");
+    if (booklet?.url && wantsApple) {
       msg += `\n\n📖 ${booklet.name || "Livret Qobuz"}\n${booklet.url}`;
     }
   } else if (source === "spotify") {
@@ -755,6 +1021,7 @@ if (process.argv[2]) {
   // BOT WHATSAPP (BAILEYS)
   // ═════════════════════════════════════════════════════════════
 
+  const chatSettings = loadChatSettings();
   const lastResponse = new Map();
   const logger = pino({ level: process.env.DEBUG ? "info" : "silent" });
   let reconnectTimer = null;
@@ -773,7 +1040,11 @@ if (process.argv[2]) {
   function cleanAuthState() {
     try {
       if (!fs.existsSync(AUTH_DIR)) return;
+      const settingsDir = path.resolve(path.dirname(CHAT_SETTINGS_PATH));
+      const authDir = path.resolve(AUTH_DIR);
+      const settingsFile = path.basename(CHAT_SETTINGS_PATH);
       for (const file of fs.readdirSync(AUTH_DIR)) {
+        if (settingsDir === authDir && file === settingsFile) continue;
         fs.unlinkSync(path.join(AUTH_DIR, file));
       }
       console.log("🗑️  Auth state nettoyé");
@@ -875,12 +1146,11 @@ if (process.argv[2]) {
 
           const jid = msg.key.remoteJid;
 
-          if (text.toLowerCase().trim() === "!musicbot") {
+          const commandReply = handleMusicBotCommand(text, jid, chatSettings);
+          if (commandReply) {
             await sock.sendMessage(
               jid,
-              {
-                text: `🎵 *Music bot*\n\nColle un lien Deezer, Spotify, Apple Music ou Qobuz, je te donne l'équivalent.\n\n💜 Deezer → 🎵 Qobuz\n🟢 Spotify → 🎵 Qobuz\n🍎 Apple Music → 🎵 Qobuz\n🎵 Qobuz → 🟢 Spotify + 🍎 Apple Music\n\nFonctionne avec les tracks et les albums.`,
-              },
+              { text: commandReply },
               { quoted: msg }
             );
             continue;
@@ -889,12 +1159,22 @@ if (process.argv[2]) {
           const link = detectLink(text);
           if (!link) continue;
 
+          const enabledConversions = getChatEnabledConversionKeys(chatSettings, jid);
+          if (!conversionTargetsForSource(link.source, enabledConversions).length) {
+            await sock.sendMessage(
+              jid,
+              { text: formatDisabledConversionMessage(link.source) },
+              { quoted: msg }
+            );
+            continue;
+          }
+
           const last = lastResponse.get(jid);
           if (last && Date.now() - last < COOLDOWN_MS) continue;
           lastResponse.set(jid, Date.now());
 
           console.log(`\n🔄 ${link.source} → ...`);
-          const result = await convert(link.url, link.source);
+          const result = await convert(link.url, link.source, enabledConversions);
           await sock.sendMessage(
             jid,
             { text: formatMessage(result) },

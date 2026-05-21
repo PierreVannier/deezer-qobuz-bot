@@ -1,6 +1,6 @@
 {
   "name": "deezer-qobuz-bot",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "WhatsApp bot that converts Deezer, Spotify and Apple Music links to Qobuz, and Qobuz links to Spotify and Apple Music.",
   "license": "MIT",
   "author": "Pierre Vannier",

@@ -11,6 +11,7 @@ auth_baileys/
 .env.*
 !.env.example
 auth_creds_base64.txt
+chat_settings.json
 
 # Downloaded music platform booklets and local reference files.
 *.pdf

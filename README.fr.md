@@ -19,6 +19,7 @@ Basé sur [Baileys](https://github.com/WhiskeySockets/Baileys). Pas de Puppeteer
 - Titres et albums.
 - Badge hi-res Qobuz, par exemple `24bit/96kHz`.
 - Liens de livrets numériques Qobuz quand ils sont disponibles.
+- Préférences de conversion par conversation WhatsApp.
 - Appairage WhatsApp par QR code ou code d'appairage.
 - Mode CLI pour tester rapidement.
 - Déploiement Docker/Koyeb.
@@ -47,6 +48,7 @@ Configurez `.env` :
 PHONE_NUMBER=
 PORT=8000
 AUTH_CREDS=
+CHAT_SETTINGS_PATH=
 SPOTIFY_CLIENT_ID=your_client_id
 SPOTIFY_CLIENT_SECRET=your_client_secret
 SPOTIFY_MARKET=FR
@@ -70,6 +72,37 @@ Chemin WhatsApp :
 ```text
 WhatsApp -> Appareils connectés -> Connecter un appareil
 ```
+
+## Préférences Par Conversation
+
+Par défaut, toutes les conversions supportées sont actives dans chaque conversation WhatsApp.
+Chaque chat peut choisir ses conversions avec `!musicbot config`.
+
+```text
+!musicbot config
+!musicbot only 1 4
+!musicbot enable 2
+!musicbot disable 3
+!musicbot reset
+```
+
+Les conversions numérotées sont :
+
+```text
+1. Qobuz -> Spotify
+2. Qobuz -> Apple Music
+3. Spotify -> Qobuz
+4. Apple Music -> Qobuz
+5. Deezer -> Qobuz
+```
+
+Vous pouvez aussi utiliser les noms :
+
+```text
+!musicbot only qobuz>spotify apple>qobuz
+```
+
+Les préférences sont stockées par défaut dans `auth_baileys/chat_settings.json`, à côté des fichiers de session WhatsApp.
 
 ## Mode CLI
 
@@ -95,6 +128,7 @@ node deezer-qobuz-bot.js "https://www.deezer.com/track/66609426"
 | `SPOTIFY_MARKET` | Non | `FR` | Marché utilisé par la recherche Spotify. |
 | `APPLE_COUNTRY` | Non | `FR` | Storefront Apple utilisé par l'iTunes Search API. |
 | `AUTH_CREDS` | Non | vide | Credentials Baileys encodés en base64 pour les déploiements stateless. |
+| `CHAT_SETTINGS_PATH` | Non | `auth_baileys/chat_settings.json` | Fichier JSON utilisé pour persister les préférences de conversion par conversation. |
 
 Créez les credentials Spotify sur <https://developer.spotify.com/dashboard>.
 
@@ -130,6 +164,7 @@ Ne committez jamais :
 - `.wwebjs_cache/`
 - `.claude/`
 - `auth_creds_base64.txt`
+- `chat_settings.json`
 
 Si ces fichiers fuitent, régénérez les credentials Spotify et déconnectez l'appareil WhatsApp lié.
 

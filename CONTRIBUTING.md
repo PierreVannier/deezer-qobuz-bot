@@ -25,7 +25,7 @@ node deezer-qobuz-bot.js "https://open.spotify.com/track/5CMjjywI0eZMixPeqNd75R"
 ## Pull request guidelines
 
 - Keep changes focused. Avoid unrelated formatting churn.
-- Do not commit `.env`, WhatsApp auth state, pairing data, local agent settings, or personal exports.
+- Do not commit `.env`, WhatsApp auth state, chat preference files, pairing data, local agent settings, or personal exports.
 - Add or update README/docs when behavior changes.
 - Test both the CLI path and the WhatsApp path when touching message handling.
 - Prefer precise platform identifiers when available: ISRC for tracks, UPC/EAN for albums.

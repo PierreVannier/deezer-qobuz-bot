@@ -21,6 +21,7 @@ Built with [Baileys](https://github.com/WhiskeySockets/Baileys). No browser auto
 - Tracks and albums.
 - Qobuz hi-res badge, for example `24bit/96kHz`.
 - Qobuz digital booklet PDF links when available.
+- Per-chat conversion preferences.
 - WhatsApp pairing by QR code or pairing code.
 - CLI mode for fast local testing.
 - Docker-ready deployment.
@@ -75,6 +76,7 @@ Edit `.env`:
 PHONE_NUMBER=
 PORT=8000
 AUTH_CREDS=
+CHAT_SETTINGS_PATH=
 SPOTIFY_CLIENT_ID=your_client_id
 SPOTIFY_CLIENT_SECRET=your_client_secret
 SPOTIFY_MARKET=FR
@@ -98,6 +100,37 @@ WhatsApp path:
 ```text
 WhatsApp -> Linked devices -> Link a device
 ```
+
+## Per-Chat Preferences
+
+By default, every supported conversion is enabled in every WhatsApp conversation.
+Each chat can choose its own active conversions with `!musicbot config`.
+
+```text
+!musicbot config
+!musicbot only 1 4
+!musicbot enable 2
+!musicbot disable 3
+!musicbot reset
+```
+
+The numbered conversions are:
+
+```text
+1. Qobuz -> Spotify
+2. Qobuz -> Apple Music
+3. Spotify -> Qobuz
+4. Apple Music -> Qobuz
+5. Deezer -> Qobuz
+```
+
+You can also use names, for example:
+
+```text
+!musicbot only qobuz>spotify apple>qobuz
+```
+
+Preferences are stored in `auth_baileys/chat_settings.json` by default, next to the WhatsApp session files.
 
 ## CLI Mode
 
@@ -123,6 +156,7 @@ node deezer-qobuz-bot.js "https://www.deezer.com/track/66609426"
 | `SPOTIFY_MARKET` | No | `FR` | Spotify market used for catalog search. |
 | `APPLE_COUNTRY` | No | `FR` | Apple storefront used by the iTunes Search API. |
 | `AUTH_CREDS` | No | empty | Base64-encoded Baileys credentials for stateless cloud deployment. |
+| `CHAT_SETTINGS_PATH` | No | `auth_baileys/chat_settings.json` | JSON file used to persist per-chat conversion preferences. |
 
 Create Spotify credentials at <https://developer.spotify.com/dashboard>.
 
@@ -158,6 +192,7 @@ Do not commit:
 - `.wwebjs_cache/`
 - `.claude/`
 - `auth_creds_base64.txt`
+- `chat_settings.json`
 
 If credentials or WhatsApp session files leak, rotate Spotify credentials and unlink the WhatsApp device.
 

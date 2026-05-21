@@ -5,6 +5,7 @@ auth_baileys
 .env
 .env.*
 auth_creds_base64.txt
+chat_settings.json
 npm-debug.log*
 .DS_Store
 .git
