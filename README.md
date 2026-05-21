@@ -1,5 +1,9 @@
 # Deezer Qobuz Bot
 
+<p align="center">
+  <img src="assets/cover.png" alt="Deezer Qobuz Bot cover" width="720">
+</p>
+
 [![CI](https://github.com/PierreVannier/deezer-qobuz-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/PierreVannier/deezer-qobuz-bot/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Node.js >=20](https://img.shields.io/badge/node-%3E%3D20-339933.svg)](package.json)
