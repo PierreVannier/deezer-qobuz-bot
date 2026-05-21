@@ -8,7 +8,7 @@ Security fixes target the `main` branch.
 
 Please do not open public issues for vulnerabilities, leaked credentials, WhatsApp session material, or deployment secrets.
 
-Report privately through GitHub Security Advisories when available, or contact the maintainers of `flint-company/deezer-qobuz-bot`.
+Report privately through GitHub Security Advisories when available, or contact the maintainers of `PierreVannier/deezer-qobuz-bot`.
 
 Include:
 

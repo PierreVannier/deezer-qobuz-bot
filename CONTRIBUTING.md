@@ -5,7 +5,7 @@ Thanks for helping make this bot better. The project is intentionally small: one
 ## Development setup
 
 ```bash
-git clone https://github.com/flint-company/deezer-qobuz-bot.git
+git clone https://github.com/PierreVannier/deezer-qobuz-bot.git
 cd deezer-qobuz-bot
 npm ci
 cp .env.example .env

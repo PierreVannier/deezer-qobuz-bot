@@ -3,14 +3,14 @@
   "version": "2.0.0",
   "description": "WhatsApp bot that converts Deezer, Spotify and Apple Music links to Qobuz, and Qobuz links to Spotify and Apple Music.",
   "license": "MIT",
-  "author": "Flint Company",
-  "homepage": "https://github.com/flint-company/deezer-qobuz-bot#readme",
+  "author": "Pierre Vannier",
+  "homepage": "https://github.com/PierreVannier/deezer-qobuz-bot#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/flint-company/deezer-qobuz-bot.git"
+    "url": "git+https://github.com/PierreVannier/deezer-qobuz-bot.git"
   },
   "bugs": {
-    "url": "https://github.com/flint-company/deezer-qobuz-bot/issues"
+    "url": "https://github.com/PierreVannier/deezer-qobuz-bot/issues"
   },
   "keywords": [
     "apple-music",

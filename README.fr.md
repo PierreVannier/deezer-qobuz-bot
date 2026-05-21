@@ -1,6 +1,6 @@
 # Deezer Qobuz Bot
 
-[![CI](https://github.com/flint-company/deezer-qobuz-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/flint-company/deezer-qobuz-bot/actions/workflows/ci.yml)
+[![CI](https://github.com/PierreVannier/deezer-qobuz-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/PierreVannier/deezer-qobuz-bot/actions/workflows/ci.yml)
 [![Licence MIT](https://img.shields.io/badge/Licence-MIT-green.svg)](LICENSE)
 [![Node.js >=20](https://img.shields.io/badge/node-%3E%3D20-339933.svg)](package.json)
 
@@ -35,7 +35,7 @@ Basé sur [Baileys](https://github.com/WhiskeySockets/Baileys). Pas de Puppeteer
 ## Démarrage rapide
 
 ```bash
-git clone https://github.com/flint-company/deezer-qobuz-bot.git
+git clone https://github.com/PierreVannier/deezer-qobuz-bot.git
 cd deezer-qobuz-bot
 npm ci
 cp .env.example .env
