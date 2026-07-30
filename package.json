@@ -30,7 +30,7 @@
     "test": "npm run check"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "^7.0.0-rc12",
+    "@whiskeysockets/baileys": "^7.0.0-rc14",
     "pino": "^10.3.1"
   }
 }
